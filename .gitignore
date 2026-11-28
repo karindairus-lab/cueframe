@@ -1,0 +1,12 @@
+# Build output
+/target/
+/dist/
+/shots/
+*.pkg
+# macOS
+.DS_Store
+
+# Private design notes (not published)
+/MECHANICS.md
+/mechanics.json
+/tools/pack_library.py

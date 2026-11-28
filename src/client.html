@@ -1,0 +1,143 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Stage preview</title><style>
+*{box-sizing:border-box}html,body{margin:0;height:100%;background:#0c0e16;color:#e8eaf0;font:14px system-ui,sans-serif}body{display:flex;flex-direction:column}
+header,footer{display:flex;align-items:center;gap:.65rem;flex-wrap:wrap;padding:12px 18px;background:#161923}h1{font-size:17px;margin:0 auto 0 0}button{background:#252837;color:inherit;border:1px solid #494c60;border-radius:5px;padding:6px 10px;cursor:pointer}
+button:focus-visible{outline:2px solid #bd93ff}canvas{flex:1;min-height:0;width:100%;touch-action:none}footer{justify-content:space-between;color:#b5bbca;font-size:12px}
+</style><header><h1 id="title">Stage preview</h1><button data-view="0">Perspective</button><button data-view="1">Front</button><button data-view="2">Top</button><button data-view="3">Side</button><label><input id="shell" type="checkbox" checked>Walls &amp; roof</label><label><input id="light" type="checkbox" checked>Beams</label></header>
+<canvas tabindex="0" aria-label="Interactive 3D stage. Use arrow keys to orbit and plus or minus to zoom."></canvas><footer><span id="stats"></span><span>Drag to orbit · Shift-drag to pan · Scroll or pinch to zoom</span><span>Cueframe by Khang Duy</span></footer>
+<script type="application/json" id="scene"><!--SCENE--></script>
+<script>
+"use strict";
+const show=JSON.parse(document.getElementById("scene").textContent), d=show.drawing;
+const el=id=>document.getElementById(id), canvas=document.querySelector("canvas"), gl=canvas.getContext("webgl",{alpha:false,antialias:true});
+el("title").textContent=document.title=show.name;el("stats").textContent=show.size[0]+" × "+show.size[1]+" m  ·  "+show.fixtures+" fixtures";
+const add=(a,b)=>a.map((x,i)=>x+b[i]),sub=(a,b)=>a.map((x,i)=>x-b[i]),mul=(a,k)=>a.map(x=>x*k);
+const dot=(a,b)=>a.reduce((s,v,i)=>s+v*b[i],0),unit=a=>mul(a,1/(Math.hypot(...a)||1)),cross=(a,b)=>[a[1]*b[2]-a[2]*b[1],a[2]*b[0]-a[0]*b[2],a[0]*b[1]-a[1]*b[0]];
+const point=(a,i)=>a.slice(i,i+3).map(x=>x/1000),rgb=(n,k=1)=>[(n>>16)&255,(n>>8)&255,n&255].map(x=>k*x/255);
+let yaw,pitch,dist,target,requested=false;
+const scale=Math.max(1,show.size[0]/14,show.size[1]/10,show.size[2]/7);
+function view(i){target=[0,i===2?0:2.5*Math.max(1,scale*.7),0];let eye=[[-9*scale,9*scale,14*scale],[0,show.size[2]*.9,show.size[1]/2+12*scale],[0,22*scale,.01],[show.size[0]/2+12*scale,5*scale,2]][i];
+ const offset=sub(eye,target);dist=Math.hypot(...offset);yaw=Math.atan2(offset[0],offset[2]);pitch=Math.asin(offset[1]/dist);schedule();}
+function basis(){const cp=Math.cos(pitch),back=[cp*Math.sin(yaw),Math.sin(pitch),cp*Math.cos(yaw)],right=unit(cross([0,1,0],back));return [right,cross(back,right),mul(back,-1),add(target,mul(back,dist))];}
+function zoom(d){dist=Math.max(.5,Math.min(180*scale,dist*Math.exp(d)));schedule();}
+const faces=[],walls=[],rays=[],textures=[],lightDraws=[],masks=new Map();
+const vec=p=>[p.x,p.y,p.z];
+function vert(out,p,c,a=1,uv=[0,0]){out.push(...p,...c,a,...uv);}
+function face(out,pts,c,alpha=1){for(const p of pts)vert(out,p,c,alpha);}
+function decode(src,out){for(const f of src)face(out,[point(f,0),point(f,3),point(f,6)],rgb(f[9]));}decode(d.faces,faces);decode(d.walls,walls);
+function cylinder(out,a,b,r1,r2,c,alpha,sides){const axis=unit(sub(b,a)),u=unit(cross(axis,Math.abs(axis[1])>.85?[1,0,0]:[0,1,0])),v=cross(axis,u);
+ const rim=i=>add(mul(u,Math.cos(i*2*Math.PI/sides)),mul(v,Math.sin(i*2*Math.PI/sides)));
+ for(let i=0;i<sides;i++){const k=rim(i),l=rim(i+1),p=add(a,mul(k,r1)),q=add(a,mul(l,r1)),s=add(b,mul(k,r2)),t=add(b,mul(l,r2));face(out,[p,q,t,p,t,s],c,alpha);}}
+for(const r of d.rods)cylinder(faces,point(r,0),point(r,3),r[6]/1000,r[6]/1000,rgb(r[7]),1,4);
+for(const [beam,end,radius,hit,span,goboQuad] of d.rays){
+ const a=vec(beam.origin),b=vec(end),axis=vec(beam.axis),u=vec(beam.right),v=cross(axis,u);
+ const peak=Math.max(...beam.color),c=beam.color.map(x=>x/peak),power=peak/255*beam.transmission;
+ const cone=[],pool=[],rim=(i,t)=>{const k=i*Math.PI/24;return add(t?b:a,mul(add(mul(u,Math.sin(k)),mul(v,Math.cos(k))),t?radius:beam.near));};
+ if(beam.haze>0)for(let i=0;i<48;i++)for(const [j,t] of [[i,0],[i,1],[i+1,1],[i,0],[i+1,1],[i+1,0]]){
+   vert(cone,rim(j,t),c,power,[j/48,t]);}
+ if(hit){
+   const n=vec(hit),incidence=dot(axis,n),limit=Math.min(incidence,-.35),tangent=sub(axis,mul(n,incidence));
+   const ontoPlane=p=>{const h=dot(p,n);return mul(sub(sub(p,mul(n,h)),mul(tangent,h/limit)),span*Math.sqrt(-limit));};
+   const cs=Math.cos(beam.angle),sn=Math.sin(beam.angle),center=add(b,mul(n,.012));
+   const right=ontoPlane(sub(mul(u,cs),mul(v,sn))),down=ontoPlane(add(mul(v,cs),mul(u,sn)));
+   const corners=gl?goboQuad?.map(p=>add(vec(p),mul(n,.012))):null;
+   for(const [i,x,y] of [[0,0,0],[1,1,0],[2,1,1],[0,0,0],[2,1,1],[3,0,1]])
+     vert(pool,corners?.[i]??add(center,add(mul(right,x-.5),mul(down,y-.5))),c,power*beam.pool_gain,[x,y]);
+ }
+ lightDraws.push({beam,cone,pool,poolOrigin:hit?add(a,mul(vec(hit),.012)):a});
+ if(!gl){for(const batch of [cone,pool])for(let i=0;i<batch.length;i+=9){rays.push(...batch.slice(i,i+9));rays[rays.length-3]*=batch===cone?.12*beam.haze:.38;}}
+}
+const floor=70*scale;face(faces,[[-floor,-.03,-floor],[floor,-.03,-floor],[floor,-.03,floor],[-floor,-.03,-floor],[floor,-.03,floor],[-floor,-.03,floor]],[.065,.07,.09]);
+let program,locations,batches;
+if(gl){
+ const shader=(type,src)=>{const s=gl.createShader(type);gl.shaderSource(s,src);gl.compileShader(s);if(!gl.getShaderParameter(s,gl.COMPILE_STATUS))throw Error(gl.getShaderInfoLog(s));return s;};
+ program=gl.createProgram();
+ gl.attachShader(program,shader(gl.VERTEX_SHADER,'attribute vec3 p;attribute vec4 c;attribute vec2 uv;uniform vec3 right,up,forward,eye;uniform vec2 lens;uniform float farZ;varying vec4 color;varying vec2 texUV;varying vec3 world;void main(){world=p;vec3 d=p-eye;float z=dot(d,forward);gl_Position=vec4(dot(d,right)*lens.x,dot(d,up)*lens.y,(farZ+0.1)/(farZ-0.1)*z-0.2*farZ/(farZ-0.1),z);color=c;texUV=uv;}'));
+ gl.attachShader(program,shader(gl.FRAGMENT_SHADER,`precision highp float;
+ varying vec4 color;varying vec2 texUV;varying vec3 world;uniform sampler2D tex;
+ uniform int mode;uniform bool patterned;uniform vec3 eye,axis,localX,poolOrigin;
+ uniform float nearRadius,slope,angle,haze,core,frost;
+ float sampleLight(vec2 p){float s=texture2D(tex,p).r;return s<=0.04045?s/12.92:pow((s+0.055)/1.055,2.4);}
+ void main(){
+   if(mode==0){gl_FragColor=color;return;}
+   if(mode==1){gl_FragColor=color*texture2D(tex,texUV);return;}
+   if(mode==3){vec2 uv=texUV;
+     if(patterned){
+       vec3 offset=world-poolOrigin;
+       float z=dot(offset,axis);
+       if(z<0.0||z>30.0)discard;
+       float u=dot(offset,localX),v=dot(offset,cross(axis,localX));
+       float sn=sin(angle),cs=cos(angle);
+       uv=0.5+vec2(u*cs-v*sn,v*cs+u*sn)*(0.5/(nearRadius+slope*z));
+     }
+     float r=2.0*length(uv-0.5);
+     if(r>1.0)discard;
+     float light=patterned?sampleLight(uv):r<0.55?1.0-r*.45/.55:max(0.0,(1.0-r)*.55/.45);
+     if(patterned&&frost>0.0){
+       vec2 d=vec2(.12*frost,0);
+       light=(4.0*light+sampleLight(uv+d)+sampleLight(uv-d)+sampleLight(uv+d.yx)+sampleLight(uv-d.yx))/8.0;
+     }
+     light=mix(.55*pow(max(0.0,1.0-r*r),3.0),light,(1.0-frost)*(1.0-frost));
+     gl_FragColor=vec4(color.rgb,clamp(light*color.a,0.0,1.0));return;}
+   float a=texUV.x*6.2831853, t=1.0-clamp(texUV.y,0.0,1.0);
+   vec3 n=normalize(sin(a)*localX+cos(a)*cross(axis,localX)-slope*axis);
+   float f=abs(dot(n,normalize(eye-world)));
+   float edge=mix(pow(f,1.3),.3*pow(f,1.5)+1.7*pow(f,9.0),core);
+   float fall=mix(pow(t,1.6)+.35*pow(t,12.0),.6+.4*pow(t,.7)+.8*pow(t,25.0),core);
+   vec2 dir=vec2(cos(a+angle),-sin(a+angle));
+   float pass=patterned?.12+.88*(sampleLight(.5+dir*.13)+sampleLight(.5+dir*.27)+sampleLight(.5+dir*.4))/3.0:1.0;
+   float softness=(1.0-frost)*(1.0-frost);
+   float energy=color.a*haze*mix(1.0,1.5,core)*fall*mix(.65*pow(f,2.4),edge*pass,softness);
+   gl_FragColor=vec4(mix(color.rgb,vec3(1),softness*core*.45*pow(f,14.0))*energy,energy);
+ }`));
+ gl.linkProgram(program);if(!gl.getProgramParameter(program,gl.LINK_STATUS))throw Error(gl.getProgramInfoLog(program));gl.useProgram(program);
+ locations=Object.fromEntries(["right","up","forward","eye","lens","farZ","tex","mode","patterned","axis","localX","poolOrigin","nearRadius","slope","angle","haze","core","frost"].map(n=>[n,gl.getUniformLocation(program,n)]));
+ const buffer=data=>{const b=gl.createBuffer();gl.bindBuffer(gl.ARRAY_BUFFER,b);gl.bufferData(gl.ARRAY_BUFFER,new Float32Array(data),gl.STATIC_DRAW);return {b,count:data.length/9};};
+ batches=[faces,walls].map(buffer);
+ for(const light of lightDraws){light.cone=buffer(light.cone);light.pool=buffer(light.pool);}
+ function texture(hex,ready){
+   const bytes=new Uint8Array(hex.length/2);for(let i=0;i<bytes.length;i++)bytes[i]=parseInt(hex.slice(2*i,2*i+2),16);
+   const img=new Image(),url=URL.createObjectURL(new Blob([bytes],{type:"image/png"}));
+   img.onload=()=>{const t=gl.createTexture();gl.bindTexture(gl.TEXTURE_2D,t);gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,gl.RGBA,gl.UNSIGNED_BYTE,img);
+     for(const key of [gl.TEXTURE_MIN_FILTER,gl.TEXTURE_MAG_FILTER])gl.texParameteri(gl.TEXTURE_2D,key,gl.LINEAR);
+     for(const key of [gl.TEXTURE_WRAP_S,gl.TEXTURE_WRAP_T])gl.texParameteri(gl.TEXTURE_2D,key,gl.CLAMP_TO_EDGE);
+     ready(t);URL.revokeObjectURL(url);schedule();};img.onerror=()=>URL.revokeObjectURL(url);img.src=url;
+ }
+ for(const [index,hex] of Object.entries(d.masks))texture(hex,t=>masks.set(Number(index),t));
+ for(const [plane,luma,hex] of d.images){const [a,u,v]=plane.map(vec),data=[],c=[luma,luma,luma];
+   for(const [x,y] of [[0,0],[1,0],[1,1],[0,0],[1,1],[0,1]])vert(data,add(a,add(mul(u,x),mul(v,y))),c,1,[x,y]);
+   const batch=buffer(data);texture(hex,t=>textures.push({batch,t}));
+ }
+}
+function draw(){requested=false;const w=Math.max(1,Math.round(canvas.clientWidth*Math.min(2,devicePixelRatio))),h=Math.max(1,Math.round(canvas.clientHeight*Math.min(2,devicePixelRatio)));
+ if(canvas.width!==w||canvas.height!==h){canvas.width=w;canvas.height=h;}const [r,u,f,e]=basis(),lens=1/Math.tan(25*Math.PI/180);
+ if(!gl){const ctx=canvas.getContext("2d"),tri=[];ctx.fillStyle="#0b0e16";ctx.fillRect(0,0,w,h);
+  for(const b of [faces,...(el("shell").checked?[walls]:[]),...(el("light").checked?[rays]:[])])for(let i=0;i<b.length;i+=27){const pts=[];let sum=0;for(let j=0;j<27;j+=9){const d=sub(b.slice(i+j,i+j+3),e),z=dot(d,f);if(z<=.1)break;pts.push([w/2+dot(d,r)*h*lens/(2*z),h/2-dot(d,u)*h*lens/(2*z)]);sum+=z;}if(pts.length===3)tri.push([sum,pts,b.slice(i+3,i+7)]);}
+  tri.sort((a,b)=>b[0]-a[0]);for(const [,p,c] of tri){ctx.fillStyle="rgba("+c.slice(0,3).map(x=>Math.round(x*255)).join(",")+","+c[3]+")";ctx.beginPath();ctx.moveTo(...p[0]);ctx.lineTo(...p[1]);ctx.lineTo(...p[2]);ctx.fill();}return;}
+ gl.viewport(0,0,w,h);gl.clearColor(.035,.043,.067,1);gl.clear(gl.COLOR_BUFFER_BIT|gl.DEPTH_BUFFER_BIT);gl.enable(gl.DEPTH_TEST);
+ for(const [n,v] of [["right",r],["up",u],["forward",f],["eye",e]])gl.uniform3fv(locations[n],v);
+ gl.uniform2f(locations.lens,lens*h/w,lens);gl.uniform1f(locations.farZ,240*scale);gl.uniform1i(locations.mode,0);
+ const paint=batch=>{gl.bindBuffer(gl.ARRAY_BUFFER,batch.b);for(const [n,size,offset] of [["p",3,0],["c",4,12],["uv",2,28]]){const a=gl.getAttribLocation(program,n);gl.enableVertexAttribArray(a);gl.vertexAttribPointer(a,size,gl.FLOAT,false,36,offset);}gl.drawArrays(gl.TRIANGLES,0,batch.count);};
+ paint(batches[0]);if(el("shell").checked)paint(batches[1]);gl.uniform1i(locations.mode,1);for(const t of textures){gl.bindTexture(gl.TEXTURE_2D,t.t);paint(t.batch);}gl.uniform1i(locations.mode,0);
+ if(el("light").checked){gl.enable(gl.BLEND);gl.blendFunc(gl.SRC_ALPHA,gl.ONE);gl.depthMask(false);
+   for(const {beam,cone,pool,poolOrigin} of lightDraws){
+     const mask=masks.get(beam.gobo);gl.uniform1i(locations.patterned,mask?1:0);
+     if(beam.gobo!==null&&!mask)continue;
+     if(mask)gl.bindTexture(gl.TEXTURE_2D,mask);
+     gl.uniform3fv(locations.axis,vec(beam.axis));gl.uniform3fv(locations.localX,vec(beam.right));
+     gl.uniform3fv(locations.poolOrigin,poolOrigin);gl.uniform1f(locations.nearRadius,beam.near);
+     for(const key of ["slope","haze","angle","core","frost"])gl.uniform1f(locations[key],Number(beam[key]));
+     gl.uniform1i(locations.mode,2);paint(cone);gl.uniform1i(locations.mode,3);paint(pool);
+   }
+   gl.depthMask(true);gl.disable(gl.BLEND);}
+}
+function schedule(){if(!requested){requested=true;requestAnimationFrame(draw);}}
+const pointers=new Map();
+canvas.onpointerdown=e=>{canvas.setPointerCapture(e.pointerId);pointers.set(e.pointerId,[e.clientX,e.clientY]);};
+canvas.onpointermove=e=>{const old=pointers.get(e.pointerId);if(!old)return;const next=[e.clientX,e.clientY];pointers.set(e.pointerId,next);
+ const other=[...pointers].find(([id])=>id!==e.pointerId);if(other){const p=other[1],a=Math.hypot(old[0]-p[0],old[1]-p[1]),b=Math.hypot(next[0]-p[0],next[1]-p[1]);if(a>1&&b>1)zoom(Math.log(a/b));return;}
+ const dx=next[0]-old[0],dy=next[1]-old[1];if(e.shiftKey||e.buttons===2){const [r,u]=basis(),k=dist*.93/canvas.clientHeight;target=add(target,add(mul(r,-dx*k),mul(u,dy*k)));}else{yaw-=dx*.008;pitch=Math.min(1.5705,Math.max(.016,pitch+dy*.008));}schedule();};
+canvas.onlostpointercapture=e=>pointers.delete(e.pointerId);canvas.oncontextmenu=e=>e.preventDefault();canvas.addEventListener("wheel",e=>{e.preventDefault();zoom(e.deltaY*.0015);},{passive:false});
+canvas.onkeydown=e=>{const k=e.key;if(k==="+"||k==="=")zoom(-.12);else if(k==="-")zoom(.12);else if(k.startsWith("Arrow")){yaw+=(k==="ArrowLeft"?.08:k==="ArrowRight"?-.08:0);pitch=Math.max(.016,Math.min(1.5705,pitch+(k==="ArrowUp"?.08:k==="ArrowDown"?-.08:0)));schedule();}else return;e.preventDefault();};
+document.querySelectorAll("[data-view]").forEach(b=>b.onclick=()=>view(Number(b.dataset.view)));el("light").onchange=el("shell").onchange=schedule;window.addEventListener("resize",schedule);view(0);
+</script></html>

@@ -1,0 +1,27 @@
+[package]
+name = "cueframe"
+version = "0.1.2"
+authors = ["Khang Duy"]
+edition = "2021"
+description = "Desktop lighting-show designer and DMX controller with a 3D stage preview"
+license = "MIT"
+readme = "README.md"
+repository = "https://github.com/karindairus-lab/cueframe"
+keywords = ["dmx", "lighting", "art-net", "sacn", "egui"]
+categories = ["multimedia", "gui"]
+
+[dependencies]
+getrandom = "0.4"
+eframe = { version = "=0.31.1", default-features = false, features = ["default_fonts", "glow", "x11", "wayland"] }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
+serde = { version = "1", features = ["derive", "rc"] }
+serde_json = "1"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+winit = "0.30"
+
+[profile.dev]
+debug = 0
+
+[profile.dev.package.cueframe]
+opt-level = 2

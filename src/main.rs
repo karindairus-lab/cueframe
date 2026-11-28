@@ -1,0 +1,69 @@
+mod model;
+mod legacy;
+mod playback;
+mod stage_tools;
+mod catalog;
+mod client;
+mod music;
+mod remote;
+mod midi;
+mod render;
+mod optics;
+mod output;
+mod files;
+mod style;
+mod desk;
+mod workspace;
+mod position_pad;
+mod console;
+mod offscreen;
+use desk::{Desk,save_image};
+use eframe::egui::{self,ViewportCommand};
+use std::{path::PathBuf,sync::{Arc,Mutex}};
+
+struct Window{desk:Desk,shot:Option<PathBuf>,frames:u32,result:Arc<Mutex<Option<Result<(),String>>>>}
+impl eframe::App for Window{
+    fn update(&mut self,ctx:&egui::Context,_:&mut eframe::Frame){
+        self.desk.ui(ctx);
+        if let Some(path)=&self.shot{
+            self.frames+=1;
+            if let Some(img)=ctx.input(|i|i.events.iter().find_map(|e|match e{egui::Event::Screenshot{image,..}=>Some(image.clone()),_=>None})){
+                let result=save_image(path,&img);*self.result.lock().unwrap()=Some(result);self.desk.allow_close=true;ctx.send_viewport_cmd(ViewportCommand::Close);return
+            }
+            if self.frames>=120 && (self.frames-120)%30==0{ctx.send_viewport_cmd(ViewportCommand::Screenshot(egui::UserData::default()));}
+            ctx.request_repaint();
+        }
+    }
+}
+static SELECT:std::sync::OnceLock<String>=std::sync::OnceLock::new();
+static LIBRARY:std::sync::OnceLock<String>=std::sync::OnceLock::new();
+fn run(shot:Option<PathBuf>,show:Option<PathBuf>,tab:Option<String>)->Result<(),String>{
+    let checked=shot.is_some();let result=Arc::new(Mutex::new(None));let shared=result.clone();
+    let size=[1240,790];
+    let mut view=egui::ViewportBuilder::default().with_title("Cueframe").with_inner_size(size.map(|n|n as f32)).with_min_inner_size([640.,460.]);
+    if checked{view=view.with_active(false);
+        #[cfg(target_os="windows")]
+        {view=view.with_window_level(egui::WindowLevel::AlwaysOnBottom);}
+    }
+    let mut opts=eframe::NativeOptions{viewport:view,vsync:!checked,persist_window:false,..Default::default()};
+    #[cfg(target_os="macos")]
+    if checked{opts.event_loop_builder=Some(Box::new(|builder|{use winit::platform::macos::EventLoopBuilderExtMacOS;builder.with_activate_ignoring_other_apps(false);}));}
+    let mut desk=Desk::default();
+    if let Some(path)=show{desk=Desk::open_document(&path)?;}
+    if let Some(name)=tab{match desk::TABS.iter().position(|t|t.eq_ignore_ascii_case(&name)||t.split(' ').last().is_some_and(|w|w.eq_ignore_ascii_case(&name))){Some(i)=>desk.tab=i,None=>return Err(format!("Unknown tab {name}"))}}
+    if let Some(name)=SELECT.get(){match desk.show.fixtures.iter().find(|f|f.name.eq_ignore_ascii_case(name)){Some(f)=>{desk.sel=[f.id].into_iter().collect();desk.inspector=0},None=>return Err(format!("No fixture named {name}"))}}
+    if let Some(query)=LIBRARY.get(){let lib=catalog::Catalog::installed()?;
+        let hits=lib.search(query,None,None);if let Some(&i)=hits.first(){desk.library_pick=Some(i);desk.library_modes=lib.modes(i)?;desk.library_mode=Some(desk.library_modes.len()-1);}
+        desk.library_query=query.clone();desk.library=Some(lib);desk.library_open=true;}
+    if let Some(path)=shot.as_deref(){if offscreen::no_display(){eprintln!("No display is available; drawing the same egui workspace offscreen.");return offscreen::capture(path,desk,size)}}
+    eframe::run_native("Cueframe",opts,Box::new(move|cc|{style::setup(&cc.egui_ctx);Ok(Box::new(Window{desk,shot,frames:0,result:shared}))})).map_err(|e|e.to_string())?;
+    if checked{return result.lock().unwrap().take().unwrap_or_else(||Err("The window closed before the picture was available.".into()))}
+    Ok(())
+}
+fn main(){let mut args=std::env::args_os().skip(1);let mut shot=None;let mut show=None;let mut tab=None;
+    while let Some(a)=args.next(){if a=="--screenshot"{shot=args.next().map(PathBuf::from);if shot.is_none(){eprintln!("Choose a PNG destination.");std::process::exit(2)}}else if a=="--tab"{tab=args.next().map(|t|t.to_string_lossy().into_owned());}else if a=="--library"{let _=LIBRARY.set(args.next().map(|t|t.to_string_lossy().into_owned()).unwrap_or_default());}else if a=="--select"{let _=SELECT.set(args.next().map(|t|t.to_string_lossy().into_owned()).unwrap_or_default());}else if a.to_string_lossy().starts_with("-psn_"){}else{show=Some(PathBuf::from(a));}}
+    if let Err(e)=run(shot,show,tab){eprintln!("{e}");std::process::exit(1)}
+}
+
+#[cfg(test)]
+mod checks;
