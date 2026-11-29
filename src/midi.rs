@@ -9,7 +9,7 @@ static INPUT:OnceLock<Mutex<Option<SyncSender<Data>>>>=OnceLock::new();
 #[cfg(target_os="macos")]
 extern "C"{fn cf_source_count()->usize;fn cf_source(i:usize,name:*mut std::ffi::c_char,len:usize)->u32;fn cf_open_input(source:u32)->*mut std::ffi::c_void;fn cf_close_input(port:*mut std::ffi::c_void);}
 #[no_mangle]
-extern "C" fn cueframe_midi_bytes(data:*const u8,len:usize){
+extern "C" fn lumora_midi_bytes(data:*const u8,len:usize){
     if data.is_null()||len==0{return}let Some(q)=INPUT.get()else{return};let Ok(guard)=q.try_lock()else{return};let Some(tx)=guard.as_ref()else{return};
     let input=unsafe{std::slice::from_raw_parts(data,len)};let time=Instant::now();for chunk in input.chunks(256){let mut bytes=[0;256];bytes[..chunk.len()].copy_from_slice(chunk);let _=tx.try_send(Data{bytes,length:chunk.len(),time});}
 }

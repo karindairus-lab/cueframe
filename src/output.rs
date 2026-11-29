@@ -119,7 +119,7 @@ pub fn packet(protocol: Protocol, universe: u16, seq: u8, cid: &[u8; 16], priori
             p[21] = 4;
             p[22..38].copy_from_slice(cid);
             p[43] = 2;
-            p[44..52].copy_from_slice(b"Cueframe");
+            p[44..50].copy_from_slice(b"Lumora");
             p[108] = priority.min(200);
             p[111] = seq;
             p[112] = if end { 0x40 } else { 0 };

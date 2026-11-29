@@ -44,7 +44,7 @@ fn read_index(lib:&mut Catalog,index:&Value,origin:usize){
     }
 }
 impl Catalog{
-    /// Cueframe's own bundled offline library.
+    /// Lumora's own bundled offline library.
     pub fn installed()->Result<Self,String>{
         let mut lib=Self{origins:vec![Origin::Bundled],entries:vec![],brands:0,sources:vec![]};
         let index:Value=serde_json::from_slice(INDEX).map_err(|e|e.to_string())?;read_index(&mut lib,&index,0);

@@ -8,7 +8,7 @@ pub(super) struct Scratch(pub(super) PathBuf);
 impl Scratch {
     pub(super) fn new(label:&str)->Self{
         let suffix=getrandom::u64().unwrap();
-        let dir=std::env::temp_dir().join(format!("cueframe-{label}-{suffix:x}"));
+        let dir=std::env::temp_dir().join(format!("lumora-{label}-{suffix:x}"));
         fs::create_dir(&dir).unwrap();
         Self(dir)
     }
@@ -58,13 +58,13 @@ fn saved_stage_settings_match_the_stage_limits(){
             fs::write(&path,source.to_string()).unwrap();
             desk.do_file(desk::FileAction::Open,path).unwrap();
         }else{desk.replace(desk::Replace::Empty,&ctx,true);}
-        let path=dir.0.join(format!("{case}.cueframe"));
+        let path=dir.0.join(format!("{case}.lumora"));
         desk.do_file(desk::FileAction::Save,path.clone()).unwrap();
         let file:serde_json::Value=serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
         let actual=["width","depth","height","rig","haze"].map(|key|file["stage"][key].as_f64().unwrap());
         let [w,d,h,r]=names.map(value);
         assert_eq!(actual,[w,d,h,r,haze]);
-        println!("Cueframe saved stage {case} (width, depth, deck, rig, haze): {actual:?}");
+        println!("Lumora saved stage {case} (width, depth, deck, rig, haze): {actual:?}");
     }
 }
 
@@ -102,7 +102,7 @@ fn patch_record_cues_output_save_and_open_again(){
     desk.release();desk.fire_cue(0);desk.fire_cue(1);let look=desk.source();
     assert_eq!(look[&ids[0]].rgb,[25,120,230]);assert_eq!(look[&ids[1]].rgb,[255,40,30]);
     let buf=output::frames(&desk.show,&look,0.);assert_eq!(buf[&1][5],204);assert_eq!(&buf[&1][7..10],&[25,120,230]);assert_eq!(buf[&1][16],102);
-    let path=dir.0.join("night.cueframe");desk.do_file(desk::FileAction::Save,path.clone()).unwrap();let reopened=Desk::open_document(&path).unwrap();assert_eq!(reopened.show,desk.show);
+    let path=dir.0.join("night.lumora");desk.do_file(desk::FileAction::Save,path.clone()).unwrap();let reopened=Desk::open_document(&path).unwrap();assert_eq!(reopened.show,desk.show);
     let art=output::packet(output::Protocol::ArtNet,2,3,&[1;16],100,false,&buf[&1]).unwrap();
     assert_eq!(&art[..8],b"Art-Net\0");assert_eq!(&art[14..18],&[1,0,2,0]);assert_eq!(&art[18..],&buf[&1]);
     let sacn=output::packet(output::Protocol::Sacn,7,3,&[1;16],100,true,&buf[&1]).unwrap();
@@ -150,7 +150,7 @@ fn import_report_and_client_export_leave_original_intact(){
     assert_eq!(desk.show.fixtures.len(),1);assert_eq!(desk.show.stage.objects.len(),2);assert_eq!(desk.show.cues.len(),2);
     assert!(desk.do_file(desk::FileAction::Save,source.clone()).is_err());assert_eq!(fs::read(&source).unwrap(),bytes);
     desk.fire_cue(0);assert_eq!(desk.source()[&desk.show.fixtures[0].id].rgb,[255,12,8]);desk.fire_cue(1);assert!(desk.show.on_air.is_empty());
-    let dest=dir.0.join("Tour.cueframe");desk.do_file(desk::FileAction::Save,dest.clone()).unwrap();assert_eq!(Desk::open_document(&dest).unwrap().show,desk.show);
+    let dest=dir.0.join("Tour.lumora");desk.do_file(desk::FileAction::Save,dest.clone()).unwrap();assert_eq!(Desk::open_document(&dest).unwrap().show,desk.show);
     let viewer=dir.0.join("client.html");desk.do_file(desk::FileAction::Client,viewer.clone()).unwrap();let html=fs::read_to_string(viewer).unwrap();assert!(!html.contains("PrivatePlanMarker")&&!html.contains("Tour </script>"));assert!(html.contains("Tour \\u003c/script>"));
     let json=html.split("id=\"scene\">").nth(1).unwrap().split("</script>").next().unwrap();let payload:serde_json::Value=serde_json::from_str(json).unwrap();
     assert!(payload["drawing"]["faces"].as_array().unwrap().len()>10);assert_eq!(payload["fixtures"],1);
@@ -194,7 +194,7 @@ fn fixture_library_loads_a_mode_with_real_channel_homes(){
     let mut s=Show::default();s.profiles.push(profile);let index=s.profiles.len()-1;let id=s.patch(index,"Bench",1,505,1,false).unwrap()[0];
     assert_eq!(&output::frames(&s,&Looks::new(),0.)[&1][504..],&[85,76,29,128,32,103,255,0]);
     s.fixtures[0].channels.insert(0,33);assert_eq!(output::frames(&s,&Looks::from([(id,Program::default())]),0.)[&1][504],33);
-    let path=dir.0.join("patch.cueframe");files::save(&path,&s).unwrap();
+    let path=dir.0.join("patch.lumora");files::save(&path,&s).unwrap();
     let reopened=Desk::open_document(&path).unwrap();assert_eq!(reopened.show,s);
     assert_eq!(output::frames(&reopened.show,&Looks::new(),0.),output::frames(&s,&Looks::new(),0.));
 }
@@ -258,7 +258,7 @@ fn user_gobo_image_survives_patch_save_and_projection() {
     fs::write(&path,def.to_string()).unwrap();let mut show=Show::default();files::import_patch(&path,&mut show).unwrap();
     let i=show.profiles.len()-1;show.patch(i,"Test",1,1,1,false).unwrap();
     show.fixtures.last_mut().unwrap().home=Program{gobo:8,..Default::default()};
-    let saved=dir.0.join("show.cueframe");files::save(&saved,&show).unwrap();
+    let saved=dir.0.join("show.lumora");files::save(&saved,&show).unwrap();
     let desk=Desk::open_document(&saved).unwrap();let p=&desk.show.profiles[i];
     assert_eq!(p.kind,"Beam");assert_eq!(p.channels[2],"goboRotation");assert_eq!(p.channels[3],"prismRotation");
     let mask=optics::slot_image(p,8).unwrap().mask().unwrap();
@@ -304,7 +304,7 @@ fn effect_machines_draw_on_stage(){
     d.show=s;d.live=d.show.fixtures.iter().map(|f|(f.id,f.home)).collect();
     let img=render::StageCache::default().draw(0,&d.show,&d.live,&d.camera,1200,700,d.grid,true,2.0,d.cutaway,&d.phases);
     let lit=img.pixels.pixels.iter().filter(|c|{let [r,g,b,_]=c.to_array();r>200&&g>90&&b<80}).count();assert!(lit>200,"warm effect pixels {lit}");
-    if std::env::var_os("CUEFRAME_SHOTS").is_some(){desk::save_image(&Path::new(env!("CARGO_MANIFEST_DIR")).join("shots/effects.png"),&img.pixels).unwrap();}
+    if std::env::var_os("LUMORA_SHOTS").is_some(){desk::save_image(&Path::new(env!("CARGO_MANIFEST_DIR")).join("shots/effects.png"),&img.pixels).unwrap();}
 }
 #[test]
 fn fixture_models_close_up(){
@@ -319,7 +319,7 @@ fn fixture_models_close_up(){
     d.show=s;d.show.stage.haze=0.15;d.live=d.show.fixtures.iter().map(|f|(f.id,f.home)).collect();
     d.camera.target=v(0.,2.7,0.);d.camera.eye_at(v(-0.4,2.1,3.6));
     let img=render::StageCache::default().draw(0,&d.show,&d.live,&d.camera,1400,700,false,true,1.0,d.cutaway,&d.phases);
-    if std::env::var_os("CUEFRAME_SHOTS").is_some(){desk::save_image(&Path::new(env!("CARGO_MANIFEST_DIR")).join("shots/models.png"),&img.pixels).unwrap();}
+    if std::env::var_os("LUMORA_SHOTS").is_some(){desk::save_image(&Path::new(env!("CARGO_MANIFEST_DIR")).join("shots/models.png"),&img.pixels).unwrap();}
 }
 #[test]
 fn presets_update_referencing_scenes_selectively(){
@@ -452,11 +452,11 @@ fn concert_200_rig_validates_and_saves_cleanly(){
     assert!(show.presets.len()>=12);
     assert!(show.scenes.len()>=10);
     assert_eq!(show.cues.len(),8);
-    let path=dir.0.join("concert.cueframe");
+    let path=dir.0.join("concert.lumora");
     files::save(&path,&show).unwrap();
     let reopened=Desk::open_document(&path).unwrap();
     assert_eq!(reopened.show.fixtures.len(),296);
-    if let Ok(dest)=std::env::var("CUEFRAME_EXPORT_CONCERT"){
+    if let Ok(dest)=std::env::var("LUMORA_EXPORT_CONCERT"){
         files::save(Path::new(&dest),&show).unwrap();
     }
 }

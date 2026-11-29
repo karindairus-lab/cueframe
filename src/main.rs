@@ -42,7 +42,7 @@ static SCENE_ARG:std::sync::OnceLock<String>=std::sync::OnceLock::new();
 fn run(shot:Option<PathBuf>,show:Option<PathBuf>,tab:Option<String>)->Result<(),String>{
     let checked=shot.is_some();let result=Arc::new(Mutex::new(None));let shared=result.clone();
     let size=[1240,790];
-    let mut view=egui::ViewportBuilder::default().with_title("Cueframe").with_inner_size(size.map(|n|n as f32)).with_min_inner_size([640.,460.]);
+    let mut view=egui::ViewportBuilder::default().with_title("Lumora").with_inner_size(size.map(|n|n as f32)).with_min_inner_size([640.,460.]);
     if checked{view=view.with_active(false);
         #[cfg(target_os="windows")]
         {view=view.with_window_level(egui::WindowLevel::AlwaysOnBottom);}
@@ -63,7 +63,7 @@ fn run(shot:Option<PathBuf>,show:Option<PathBuf>,tab:Option<String>)->Result<(),
         let hits=lib.search(query,None,None);if let Some(&i)=hits.first(){desk.library_pick=Some(i);desk.library_modes=lib.modes(i)?;desk.library_mode=Some(desk.library_modes.len()-1);}
         desk.library_query=query.clone();desk.library=Some(lib);desk.library_open=true;}
     if let Some(path)=shot.as_deref(){if offscreen::no_display(){eprintln!("No display is available; drawing the same egui workspace offscreen.");return offscreen::capture(path,desk,size)}}
-    eframe::run_native("Cueframe",opts,Box::new(move|cc|{
+    eframe::run_native("Lumora",opts,Box::new(move|cc|{
         style::setup(&cc.egui_ctx);
         if let Some(gl)=&cc.gl{desk.init_gpu(gl.clone());}
         Ok(Box::new(Window{desk,shot,frames:0,result:shared}))
@@ -78,3 +78,5 @@ fn main(){let mut args=std::env::args_os().skip(1);let mut shot=None;let mut sho
 
 #[cfg(test)]
 mod checks;
+#[cfg(test)]
+mod ui_checks;

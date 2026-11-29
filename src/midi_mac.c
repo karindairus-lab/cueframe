@@ -5,7 +5,7 @@
 #include <termios.h>
 #include <unistd.h>
 
-extern void cueframe_midi_bytes(const unsigned char *bytes, size_t length);
+extern void lumora_midi_bytes(const unsigned char *bytes, size_t length);
 typedef struct { MIDIClientRef client; MIDIPortRef port; } InputPort;
 
 size_t cf_source_count(void) { return MIDIGetNumberOfSources(); }
@@ -22,7 +22,7 @@ static void read_packets(const MIDIPacketList *list, void *context, void *connec
     (void)context; (void)connection;
     const MIDIPacket *p = &list->packet[0];
     for (UInt32 i = 0; i < list->numPackets; ++i) {
-        cueframe_midi_bytes(p->data, p->length);
+        lumora_midi_bytes(p->data, p->length);
         p = MIDIPacketNext(p);
     }
 }
@@ -35,7 +35,7 @@ void cf_close_input(InputPort *p) {
 InputPort *cf_open_input(unsigned int source) {
     InputPort *p = calloc(1, sizeof *p);
     if (!p) return NULL;
-    if (MIDIClientCreate(CFSTR("Cueframe"), NULL, NULL, &p->client) != noErr ||
+    if (MIDIClientCreate(CFSTR("Lumora"), NULL, NULL, &p->client) != noErr ||
         MIDIInputPortCreate(p->client, CFSTR("Show input"), read_packets, NULL, &p->port) != noErr ||
         MIDIPortConnectSource(p->port, source, NULL) != noErr) {
         cf_close_input(p);

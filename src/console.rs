@@ -976,7 +976,7 @@ impl Desk {
                 small(ui, match a {
                     FileAction::Client => "Interactive stage · opens offline in a browser",
                     FileAction::Artwork => "PNG or JPEG artwork",
-                    FileAction::Open => "Cueframe show or compatible show JSON",
+                    FileAction::Open => "Lumora show or compatible show JSON",
                     FileAction::Music => "Audio or video reference track",
                     FileAction::Import => "GDTF, QXF, OFL JSON, MVR or a patch CSV",
                     FileAction::Mesh => "Wavefront OBJ with polygon faces",

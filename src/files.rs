@@ -18,7 +18,7 @@ pub fn open(path:&Path)->Result<(Show,Option<Vec<String>> )>{
     let original=value["fixtures"].is_array() && value["scenes"].is_array() &&
         (value["version"].as_u64()==Some(2) || value["version"].as_u64()==Some(1) && (value["cues"].is_object()||value["fixtures"].as_array().is_some_and(|f|f.iter().any(|v|v["profileId"].is_string()))));
     if original {let (show,notes)=crate::legacy::import(&value,path)?;return Ok((show,Some(notes)))}
-    if value.get("version").and_then(|v|v.as_u64())!=Some(1)||!value.get("fixtures").is_some_and(|v|v.is_array())||!value.get("stage").is_some_and(|v|v.is_object()){return Err("Choose a Cueframe show. Use Import for a fixture profile, patch or 3D model.".into())}
+    if value.get("version").and_then(|v|v.as_u64())!=Some(1)||!value.get("fixtures").is_some_and(|v|v.is_array())||!value.get("stage").is_some_and(|v|v.is_object()){return Err("Choose a Lumora show. Use Import for a fixture profile, patch or 3D model.".into())}
     let mut s:Show=serde_json::from_value(value).map_err(|e|e.to_string())?;validate(&s)?;crate::catalog::restore_beam_modes(&mut s);Ok((s,None))
 }
 pub fn validate(s:&Show)->Result<()>{
@@ -43,7 +43,7 @@ pub fn validate(s:&Show)->Result<()>{
 fn csv_field(value:&str)->String{format!("\"{}\"",value.replace('"',"\"\""))}
 pub fn csv(s:&Show)->String{let mut out=String::from("Name,Profile,Kind,Universe,Address,X,Y,Z,RotationX,RotationY,RotationZ,Channels\n");
     for f in &s.fixtures{let p=&s.profiles[f.profile];out.push_str(&format!("{},{},{},{},{},{},{},{},{},{},{},{}\n",csv_field(&f.name),csv_field(&p.name),csv_field(&p.kind),f.universe,f.address,f.pos.x,f.pos.y,f.pos.z,f.rot.x,f.rot.y,f.rot.z,csv_field(&p.channels.join(" "))));}out}
-pub fn report(s:&Show)->String{let mut out=format!("{}\nGenerated with Cueframe by {}\n\nStage   {} × {} m\nDeck    {} m\nRig     {} m\n\nPATCH\n\n",s.name,env!("CARGO_PKG_AUTHORS"),s.stage.width,s.stage.depth,s.stage.height,s.stage.rig);
+pub fn report(s:&Show)->String{let mut out=format!("{}\nGenerated with Lumora by {}\n\nStage   {} × {} m\nDeck    {} m\nRig     {} m\n\nPATCH\n\n",s.name,env!("CARGO_PKG_AUTHORS"),s.stage.width,s.stage.depth,s.stage.height,s.stage.rig);
     for f in &s.fixtures{out+=&format!("U{} / {:03}    {}    {}\n",f.universe,f.address,f.name,s.profiles[f.profile].name)}
     out+="\nEQUIPMENT\n\n";let mut counts=std::collections::BTreeMap::new();
     for o in &s.stage.objects{*counts.entry(format!("{}  {:.2} × {:.2} × {:.2} m",o.kind,o.size.x,o.size.y,o.size.z)).or_insert(0)+=1;

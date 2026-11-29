@@ -97,10 +97,10 @@ fn heavy_cue_frame_timing() {
 }
 
 #[test]
-#[ignore = "requires the reference Untitled.json and click.wav in CUEFRAME_REVIEW"]
+#[ignore = "requires the reference Untitled.json and click.wav in LUMORA_REVIEW"]
 fn review_saved_show() {
     use std::{fs, path::Path, time::{Duration,Instant}};
-    let scratch=PathBuf::from(std::env::var_os("CUEFRAME_REVIEW").unwrap());
+    let scratch=PathBuf::from(std::env::var_os("LUMORA_REVIEW").unwrap());
     let images=Path::new(env!("CARGO_MANIFEST_DIR")).join("../checks/show-comparison");
     fs::create_dir_all(&images).unwrap();
     let input=scratch.join("Untitled.json");
@@ -119,11 +119,11 @@ fn review_saved_show() {
     println!("Import report: {:?}",d.import_notes);
     d.import_report=false;
     let output=checks::Scratch::new("session");
-    let saved=output.0.join("Untitled.cueframe");d.do_file(desk::FileAction::Save,saved.clone()).unwrap();
+    let saved=output.0.join("Untitled.lumora");d.do_file(desk::FileAction::Save,saved.clone()).unwrap();
     assert_eq!(d.path.as_ref(),Some(&saved));
     assert!(Desk::open_document(&saved).unwrap().show==d.show,"Saved and reopened shows must match");
     assert_eq!(fs::read(&input).unwrap(),original);
-    println!("Saved a Cueframe copy, reopened it and compared the complete show. The imported JSON is byte-identical.");
+    println!("Saved a Lumora copy, reopened it and compared the complete show. The imported JSON is byte-identical.");
     d=Desk::open_document(&saved).unwrap();d.sel.clear();
     offscreen::capture(&images.join("live.png"),d,[1920,1018]).unwrap();
     let mut stage=Desk::open_document(&saved).unwrap();stage.sel.clear();stage.tab=0;stage.tool=1;stage.inspector=1;

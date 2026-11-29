@@ -177,7 +177,7 @@ pub fn brand(ui: &mut Ui) {
         let y = i as f32 * 6.;
         p.add(Shape::convex_polygon(vec![t + vec2(3., 10. + y), t + vec2(16., 3. + y), t + vec2(25., 7. + y), t + vec2(12., 14. + y)], col, Stroke::NONE));
     }
-    ui.label(RichText::new("Cueframe").size(21.).strong());
+    ui.label(RichText::new("Lumora").size(21.).strong());
 }
 
 pub fn tab(ui: &mut Ui, name: &str, active: bool, compact: bool) -> Response {

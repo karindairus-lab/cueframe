@@ -1,17 +1,17 @@
-# Contributing to Cueframe
+# Contributing to Lumora
 
 Thanks for helping. Small, focused pull requests are easiest to review.
 
 ## Before you start
-- For a bug, open an issue with your OS, Cueframe version, what you did, what you expected and what happened.
-  A saved show file (`.cueframe`) or a screenshot helps a lot.
+- For a bug, open an issue with your OS, Lumora version, what you did, what you expected and what happened.
+  A saved show file (`.lumora`, or `.cueframe` from an earlier version) or a screenshot helps a lot.
 - For a larger feature, open an issue first so we can agree on the approach.
 
 ## Development
 ```sh
 cargo build
 cargo test
-cargo run -- --screenshot /tmp/cueframe.png   # quick visual check
+cargo run -- --screenshot /tmp/lumora.png   # quick visual check
 ```
 
 Please make sure `cargo build` has no warnings and `cargo test` passes before you open a pull request.

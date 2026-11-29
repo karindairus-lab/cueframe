@@ -132,7 +132,7 @@ impl Desk {
                     }
                     if width > 1060. {
                         ui.separator();
-                        small(ui, concat!("Cueframe by ", env!("CARGO_PKG_AUTHORS")));
+                        small(ui, concat!("Lumora by ", env!("CARGO_PKG_AUTHORS")));
                     }
                 });
             });

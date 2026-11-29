@@ -8,7 +8,7 @@ pub enum FileAction{Open,Save,Import,Mesh,Image,Patch,Report,View,Music,Artwork,
 impl FileAction{
     pub fn title(self)->&'static str{match self{Self::Client=>"Export interactive stage",Self::Artwork=>"Choose stage artwork",Self::Music=>"Reference audio",Self::Open=>"Open show",Self::Save=>"Save show",Self::Import=>"Import fixture profiles or patch",Self::Mesh=>"Import an OBJ model",Self::Image=>"Import a pixel image",Self::Patch=>"Export patch CSV",Self::Report=>"Export show report",Self::View=>"Export stage image"}}
     pub fn writing(self)->bool{matches!(self,Self::Save|Self::Patch|Self::Report|Self::View|Self::Client)}
-    pub fn ext(self)->&'static str{match self{Self::Save=>"cueframe",Self::Patch=>"csv",Self::Report=>"txt",Self::View=>"png",Self::Client=>"html",_=>""}}
+    pub fn ext(self)->&'static str{match self{Self::Save=>"lumora",Self::Patch=>"csv",Self::Report=>"txt",Self::View=>"png",Self::Client=>"html",_=>""}}
 }
 #[derive(Clone,Copy,PartialEq)]pub enum Replace{Empty,Demo,Concert,Open,Close}
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]

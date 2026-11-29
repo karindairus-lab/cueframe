@@ -1,10 +1,10 @@
-# Cueframe
+# Lumora
 
 A desktop lighting-show designer and controller written in Rust with [egui](https://github.com/emilk/egui).
 Design a rig in a 3D stage preview, patch real fixtures from a bundled offline library, program looks and cues,
 and send them to lights over Art-Net or sACN.
 
-![Cueframe live view with a 3D stage preview](docs/screenshot.png)
+![Lumora live view with a 3D stage preview](docs/screenshot.png)
 
 ## Features
 - 3D stage preview with moving heads, PARs, washes, beams, pixel bars, LED walls, haze, gobos and prisms
@@ -19,7 +19,7 @@ You need a recent stable [Rust toolchain](https://rustup.rs).
 
 ```sh
 cargo build --release
-./target/release/cueframe
+./target/release/lumora
 ```
 
 Options:
@@ -31,7 +31,7 @@ Run the tests with `cargo test`.
 On macOS, `./package-macos.sh` builds an installer package into `dist/`.
 
 ## Status
-Cueframe is early, single-maintainer software (version 0.1). It is developed and tested mainly on macOS
+Lumora is early, single-maintainer software (version 0.1). It is developed and tested mainly on macOS
 (Apple silicon). Linux builds use the x11 and wayland backends but get less testing. Test your DMX output
 on your own rig before relying on it for a show.
 
@@ -40,7 +40,7 @@ Bug reports, fixture-library fixes and pull requests are welcome. See [CONTRIBUT
 For security problems, see [SECURITY.md](SECURITY.md).
 
 ## Licence
-Cueframe's code is released under the [MIT License](LICENSE).
+Lumora's code is released under the [MIT License](LICENSE).
 
 The fixture library in `library/` is built from Open Fixture Library (MIT) and QLC+ (Apache 2.0) fixture
 definitions; see [library/LICENSES.md](library/LICENSES.md) for attribution and full licence texts.

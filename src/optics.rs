@@ -295,7 +295,7 @@ fn prism_channel() -> Value { json!({"attr":"prism","ranges":[{"from":0,"to":127
 fn other(label: &str) -> Value { json!({"attr":"other","label":label}) }
 fn a(attr: &str) -> Value { json!(attr) }
 
-/// (group, model) for the patch dialog, built into Cueframe profiles.
+/// (group, model) for the patch dialog, built into Lumora profiles.
 pub fn templates() -> Vec<(&'static str, Profile)> {
     let basic = |name: &str, ch: &str| json!({"name":name,"channels":ch.split_whitespace().collect::<Vec<_>>()});
     let mut list: Vec<(&str, Value)> = vec![
