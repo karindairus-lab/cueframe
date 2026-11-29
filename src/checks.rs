@@ -676,3 +676,38 @@ fn midi_wing_maps_scene_faders_group_masters_and_beat_fx(){
     d.handle_midi_message(midi::Message::Control(0x90,37,127),None);
     assert!(d.blind);
 }
+
+// ---- F1 output safety ----------------------------------------------------------------
+pub(super) fn frames_digest(f:&output::Frames)->u64{
+    // FNV-1a over (universe, 512 bytes) in universe order: stable across Rust versions.
+    let mut h:u64=0xcbf29ce484222325;
+    for (u,buf) in f{for b in u.to_le_bytes().iter().chain(buf.iter()){h^=*b as u64;h=h.wrapping_mul(0x100000001b3);}}
+    h
+}
+pub(super) fn tick_at(d:&mut Desk,ctx:&egui::Context,t:f64){let _=ctx.run(egui::RawInput{time:Some(t),..Default::default()},|c|d.tick(c));}
+/// Pins DMX for a normal show (no effect fixtures, no Blind/lock/freeze use) to the bytes
+/// produced at 639b47b, so the safety work cannot change ordinary output.
+#[test]
+fn dmx_output_is_byte_identical_when_safety_features_are_unused(){
+    let mut d=Desk::new(Show::demo());
+    let ctx=egui::Context::default();
+    let mut got=vec![];
+    tick_at(&mut d,&ctx,1.0);got.push(frames_digest(&d.levels));
+    let (s0,s1)=(d.show.scenes[0].id,d.show.scenes[1].id);
+    d.switch_scene(s0,false,Some(2.0));
+    tick_at(&mut d,&ctx,2.0);got.push(frames_digest(&d.levels)); // mid scene fade
+    tick_at(&mut d,&ctx,3.5);got.push(frames_digest(&d.levels)); // fade done
+    let first=d.show.fixtures[0].id;d.sel=[first].into_iter().collect();
+    d.edit_lamps(|p|{p.dim=0.6;p.rgb=[200,40,90];});
+    tick_at(&mut d,&ctx,3.6);got.push(frames_digest(&d.levels)); // programmer value
+    d.show.groups[0].level=0.5;
+    tick_at(&mut d,&ctx,3.7);got.push(frames_digest(&d.levels)); // group below 100%
+    d.show.cues.push(Cue{scene:s1,name:"X".into(),fade:2.,hold:1.,..Default::default()});
+    d.fire_cue(d.show.cues.len()-1);
+    tick_at(&mut d,&ctx,4.7);got.push(frames_digest(&d.levels)); // mid cue crossfade
+    d.edit_lamps(|p|p.dim=0.9);d.prog_fade=1.0;d.clear_programmer();
+    tick_at(&mut d,&ctx,5.2);got.push(frames_digest(&d.levels)); // mid programmer fade
+    tick_at(&mut d,&ctx,7.0);got.push(frames_digest(&d.levels));
+    let want:[u64;8]=[13888317860614892911,17316239104147036548,8506136718903855705,16092619403464701348,5350860778191223280,11704542168416627815,10569710671177691925,12332102942746078427];
+    assert_eq!(got,want);
+}
