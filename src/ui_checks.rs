@@ -200,3 +200,56 @@ fn every_screen_draws_wide_and_narrow() {
         for s in Screen::ALL { d.go_to(s); t += 0.1; frame(&mut d, &c, size, t, vec![]); t += 0.1; frame(&mut d, &c, size, t, vec![]); assert_eq!(d.screen, s); }
     }
 }
+
+#[test]
+fn tab_while_typing_on_show_neither_freezes_nor_reaches_output() {
+    let (mut d, c) = desk(); d.go_to(Screen::Perform);
+    frame(&mut d, &c, WIDE, 0.1, vec![]);
+    d.cmd_focus = true;
+    frame(&mut d, &c, WIDE, 0.2, vec![]); frame(&mut d, &c, WIDE, 0.3, vec![]);
+    assert!(c.wants_keyboard_input());
+    let (on_air, black) = (d.show.on_air.clone(), d.black);
+    frame(&mut d, &c, WIDE, 0.4, vec![key(Key::Tab, true, Modifiers::NONE)]);
+    frame(&mut d, &c, WIDE, 0.5, vec![]);
+    for (t, k) in [(0.6, Key::Num8), (0.7, Key::Num2), (0.8, Key::Space)] {
+        frame(&mut d, &c, WIDE, t, vec![key(k, true, Modifiers::NONE)]);
+        frame(&mut d, &c, WIDE, t + 0.05, vec![key(k, false, Modifiers::NONE)]);
+    }
+    assert!(!d.freeze.as_ref().is_some_and(|f| f.0));
+    assert_eq!(d.show.on_air, on_air); assert!(d.flash_held.is_none()); assert_eq!(d.black, black);
+}
+
+#[test]
+fn tab_with_a_focused_button_on_show_still_freezes() {
+    // Tab on Looks moves keyboard focus onto a header button (not a text field).
+    let (mut d, c) = desk();
+    frame(&mut d, &c, WIDE, 0.1, vec![key(Key::Tab, true, Modifiers::NONE)]);
+    frame(&mut d, &c, WIDE, 0.2, vec![key(Key::Tab, false, Modifiers::NONE)]);
+    d.go_to(Screen::Perform); frame(&mut d, &c, WIDE, 0.3, vec![]);
+    let focused = c.memory(|m| m.focused()).expect("a focused button");
+    assert!(egui::text_edit::TextEditState::load(&c, focused).is_none());
+    frame(&mut d, &c, WIDE, 0.4, vec![key(Key::Tab, true, Modifiers::NONE)]);
+    frame(&mut d, &c, WIDE, 0.5, vec![]);
+    assert!(d.freeze.as_ref().is_some_and(|f| f.0));
+}
+
+#[test]
+fn tab_while_editing_bpm_on_show_does_not_freeze_or_fire() {
+    let (mut d, c) = desk(); d.go_to(Screen::Perform);
+    let out = frame(&mut d, &c, WIDE, 0.1, vec![]);
+    let at = out.shapes.iter().find_map(|s| match &s.shape { egui::Shape::Text(t) if t.galley.text() == "120 BPM" => Some(t.pos + t.galley.size() / 2.), _ => None }).expect("BPM field");
+    let click = |pressed| Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+    frame(&mut d, &c, WIDE, 0.2, vec![Event::PointerMoved(at), click(true)]);
+    frame(&mut d, &c, WIDE, 0.3, vec![click(false)]);
+    frame(&mut d, &c, WIDE, 0.4, vec![]);
+    assert!(c.wants_keyboard_input(), "BPM field in text-edit mode");
+    let (on_air, black) = (d.show.on_air.clone(), d.black);
+    frame(&mut d, &c, WIDE, 0.5, vec![key(Key::Tab, true, Modifiers::NONE)]);
+    frame(&mut d, &c, WIDE, 0.6, vec![]);
+    for (t, k) in [(0.7, Key::Num8), (0.8, Key::Space)] {
+        frame(&mut d, &c, WIDE, t, vec![key(k, true, Modifiers::NONE)]);
+        frame(&mut d, &c, WIDE, t + 0.05, vec![key(k, false, Modifiers::NONE)]);
+    }
+    assert!(!d.freeze.as_ref().is_some_and(|f| f.0));
+    assert_eq!(d.show.on_air, on_air); assert!(d.flash_held.is_none()); assert_eq!(d.black, black);
+}
