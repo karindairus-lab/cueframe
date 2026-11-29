@@ -85,6 +85,8 @@ pub struct Desk{
     pub status_time:f32,pub sidebar:bool,pub help:bool,pub flash_held:Option<u32>,pub selected_only:bool,
     /// Shift is part of a chord (Shift+F and so on), so it does not strobe until Shift is released.
     shift_chord:bool,
+    /// Pyro fixtures just unlocked: held at zero until their level has been zero once, so unlocking fires nothing.
+    unlock_hold:BTreeSet<u32>,
 }
 impl Default for Desk{fn default()->Self{Self::new(Show::demo())}}
 impl Desk{
@@ -98,7 +100,7 @@ impl Desk{
         show.ensure_group_ids();show.migrate_midi_groups();
         let mut camera=Camera::default();camera.fit_growth(&Stage::default(),&show.stage);
         let sel=show.fixtures.first().map(|f|BTreeSet::from([f.id])).unwrap_or_default();let sid=show.scenes.first().map(|s|s.id).unwrap_or(0);
-        Self{import_notes:vec![],import_report:false,source_path:None,cue_lanes:Default::default(),burst:None,cue_track:0,only_empty:false,new_track:String::new(),scene_starts:Default::default(),draft_steps:vec![],freeze:None,freeze_pad:false,strobe_pad:false,strobe_rate:8.,strobe_mode:0,strobe_white:false,blind:false,prog_fade:0.,speed_mult:1.,pyro_locked:true,show_dock_tab:0,prog_fade_from:Looks::new(),prog_fade_elapsed:0.,prog_fade_dur:0.,live_prog:Looks::new(),dmx_fade_from:Looks::new(),dmx_prog_fade_from:Looks::new(),freeze_dmx:Looks::new(),dmx_looks:Looks::new(),flash_live:None,fx_quant:BeatQuant::Beat,fx_beats:1.,fx_loop:false,fx_triggers:vec![],library:None,library_query:String::new(),library_modes:vec![],library_open:false,library_kind:None,library_channels:0,library_pick:None,library_mode:None,hall_open:false,hall:[20.,25.,4.],led_layout_open:false,led_layout_replace:false,stage_snap:0.05,transform_drag:None,cutaway:false,remote:None,midi:Default::default(),player:Default::default(),track_job:None,music_sections:true,every_bars:4,after_save:None,floating_inspector:false,flash_saved:None,show,path:None,dirty:false,screen:Screen::Looks,tab_hold:None,last_screen:[Screen::Stage,Screen::Looks,Screen::Perform,Screen::Output],inspector:0,prog_tab:0,sel,object:None,camera,grid:true,beams:true,labels:false,tool:0,big:false,scene_page:0,edit_scene:None,stage_frame:None,tex:None,gpu:None,use_gpu:true,stage_key:0,last_geometry_key:0,last_static_key:0,last_stage_time:-1.,force_redraw:true,render_ema_ms:8.,drs_level:0,drs_hold:0,stage_cache:Default::default(),drawn_looks:Looks::new(),phases:Default::default(),spinning:false,quality:2,geometry_revision:0,scene_time:0.,beat:0.,time:0.,last_time:-1.,black:false,strobe:false,playing:false,tc_run:false,playhead:0.,cue:None,auto_follow:true,fade_from:Looks::new(),fade_elapsed:0.,fade_len:0.,fade_delay:0.,fade_pos_len:0.,fade_col_len:0.,last_trigger:0.,selected_cue_scene:sid,snap:0,live:Looks::new(),levels:Frames::new(),output:Output::default(),mon_u:1,mon_page:0,parked:Default::default(),park_selected:None,preset_kind:PresetKind::All,preset_name:String::new(),cmd_input:String::new(),cmd_focus:false,artnet_nodes:vec![],artnet_scan:None,usb_ports:vec![],filter:String::new(),patch_profile:0,patch_u:1,patch_a:1,patch_n:1,patch_name:"Wash".into(),floor:false,add_object:0,show_patch:false,show_objects:false,palette_name:"New palette".into(),group_name:"New group".into(),new_page:"New page".into(),new_scene:"New scene".into(),msg:String::new(),msg_error:false,file:None,filename:String::new(),overwrite:false,confirm:None,allow_close:false,undo:VecDeque::new(),redo:vec![],grouped:false,reset_history:false,tap_times:VecDeque::new(),status_time:0.,sidebar:true,help:false,flash_held:None,selected_only:false,shift_chord:false}
+        Self{import_notes:vec![],import_report:false,source_path:None,cue_lanes:Default::default(),burst:None,cue_track:0,only_empty:false,new_track:String::new(),scene_starts:Default::default(),draft_steps:vec![],freeze:None,freeze_pad:false,strobe_pad:false,strobe_rate:8.,strobe_mode:0,strobe_white:false,blind:false,prog_fade:0.,speed_mult:1.,pyro_locked:true,show_dock_tab:0,prog_fade_from:Looks::new(),prog_fade_elapsed:0.,prog_fade_dur:0.,live_prog:Looks::new(),dmx_fade_from:Looks::new(),dmx_prog_fade_from:Looks::new(),freeze_dmx:Looks::new(),dmx_looks:Looks::new(),flash_live:None,fx_quant:BeatQuant::Beat,fx_beats:1.,fx_loop:false,fx_triggers:vec![],library:None,library_query:String::new(),library_modes:vec![],library_open:false,library_kind:None,library_channels:0,library_pick:None,library_mode:None,hall_open:false,hall:[20.,25.,4.],led_layout_open:false,led_layout_replace:false,stage_snap:0.05,transform_drag:None,cutaway:false,remote:None,midi:Default::default(),player:Default::default(),track_job:None,music_sections:true,every_bars:4,after_save:None,floating_inspector:false,flash_saved:None,show,path:None,dirty:false,screen:Screen::Looks,tab_hold:None,last_screen:[Screen::Stage,Screen::Looks,Screen::Perform,Screen::Output],inspector:0,prog_tab:0,sel,object:None,camera,grid:true,beams:true,labels:false,tool:0,big:false,scene_page:0,edit_scene:None,stage_frame:None,tex:None,gpu:None,use_gpu:true,stage_key:0,last_geometry_key:0,last_static_key:0,last_stage_time:-1.,force_redraw:true,render_ema_ms:8.,drs_level:0,drs_hold:0,stage_cache:Default::default(),drawn_looks:Looks::new(),phases:Default::default(),spinning:false,quality:2,geometry_revision:0,scene_time:0.,beat:0.,time:0.,last_time:-1.,black:false,strobe:false,playing:false,tc_run:false,playhead:0.,cue:None,auto_follow:true,fade_from:Looks::new(),fade_elapsed:0.,fade_len:0.,fade_delay:0.,fade_pos_len:0.,fade_col_len:0.,last_trigger:0.,selected_cue_scene:sid,snap:0,live:Looks::new(),levels:Frames::new(),output:Output::default(),mon_u:1,mon_page:0,parked:Default::default(),park_selected:None,preset_kind:PresetKind::All,preset_name:String::new(),cmd_input:String::new(),cmd_focus:false,artnet_nodes:vec![],artnet_scan:None,usb_ports:vec![],filter:String::new(),patch_profile:0,patch_u:1,patch_a:1,patch_n:1,patch_name:"Wash".into(),floor:false,add_object:0,show_patch:false,show_objects:false,palette_name:"New palette".into(),group_name:"New group".into(),new_page:"New page".into(),new_scene:"New scene".into(),msg:String::new(),msg_error:false,file:None,filename:String::new(),overwrite:false,confirm:None,allow_close:false,undo:VecDeque::new(),redo:vec![],grouped:false,reset_history:false,tap_times:VecDeque::new(),status_time:0.,sidebar:true,help:false,flash_held:None,selected_only:false,shift_chord:false,unlock_hold:BTreeSet::new()}
     }
     pub fn init_gpu(&mut self,gl:std::sync::Arc<eframe::glow::Context>){
         if let Ok(stage)=render::gpu::GpuStage::new(gl){
@@ -172,6 +174,8 @@ impl Desk{
             self.prog_fade_from.clone_from(&self.dmx_prog_fade_from);
         }
         self.fade_from=std::mem::take(&mut self.dmx_fade_from);
+        // Under a held freeze, the frozen output stays the DMX look until the freeze is released.
+        if let Some((_,_,frozen))=&mut self.freeze{frozen.clone_from(&self.freeze_dmx);}
         self.live_prog.clear();
         self.blind=false;
         self.force_redraw=true;
@@ -445,24 +449,20 @@ impl Desk{
     pub fn clear_fx_triggers(&mut self){self.fx_triggers.clear();self.force_redraw=true;}
     /// Engaging the lock also drops every running or armed pyro/laser trigger, so unlocking never resumes an old loop.
     pub fn set_pyro_locked(&mut self,on:bool){
+        if on{self.fx_triggers.clear();self.unlock_hold.clear();}
+        else if self.pyro_locked{self.unlock_hold=self.pyro_masks().into_keys().collect();}
         self.pyro_locked=on;
-        if on{self.fx_triggers.clear();}
         self.force_redraw=true;
     }
     /// The FX speed master as used: finite and within 0.25–4×.
     pub fn speed(&self)->f32{if self.speed_mult.is_finite(){self.speed_mult.clamp(0.25,4.)}else{1.}}
-    /// Pyro/laser fixtures, by the one classifier in the model.
-    fn pyro_ids(&self)->BTreeSet<u32>{
-        self.show.fixtures.iter().filter(|f|self.show.is_pyro(f)).map(|f|f.id).collect()
-    }
-    /// The pyro lock, applied as the last step to the frames that leave: every patched channel of
-    /// every pyro/laser fixture is zero, whatever scene, programmer, freeze, park or override set.
-    fn lock_frames(&self,frames:&mut Frames,pyro:&BTreeSet<u32>){
-        for f in self.show.fixtures.iter().filter(|f|pyro.contains(&f.id)){
-            let n=self.show.profiles.get(f.profile).map_or(512,|p|p.channels.len());
-            let a=(f.address as usize).saturating_sub(1).min(512);
-            for b in &mut frames.entry(f.universe).or_insert([0;512])[a..(a+n).min(512)]{*b=0;}
-        }
+    /// Pyro/laser fixtures by the one classifier in the model, with the absolute (universe, slot)
+    /// channels the lock holds for each.
+    fn pyro_masks(&self)->std::collections::BTreeMap<u32,(bool,Vec<(u16,usize)>)>{
+        self.show.fixtures.iter().filter_map(|f|{
+            let m=self.show.pyro_mask(f)?;let a=(f.address as usize).saturating_sub(1);
+            Some((f.id,(m.whole,m.channels.iter().map(|i|a+i).filter(|c|*c<512).map(|c|(f.universe,c)).collect())))
+        }).collect()
     }
     pub fn record(&mut self){
         let mut looks=self.source();if self.selected_only{looks.retain(|id,_|self.sel.contains(id))}
@@ -573,12 +573,13 @@ impl Desk{
             }
             true
         });
-        let pyro=self.pyro_ids();
+        let pyro=self.pyro_masks();
+        let whole=|id:&u32|pyro.get(id).is_some_and(|m|m.0);
         let mut out=self.source();
         self.finalize_evaluated(&mut out);
         if self.burst.is_some_and(|(until,_,_,_)|self.time>=until){self.burst=None;}
         // Only a key pressed while Shift is down makes a chord; keys already held (Tab freeze, a flash key) do not.
-        let (shift,chord)=ctx.input(|i|(i.modifiers.shift,i.events.iter().any(|e|matches!(e,Event::Key{key,pressed:true,..} if *key!=Key::Tab))));
+        let (shift,chord)=ctx.input(|i|(i.modifiers.shift,i.events.iter().any(|e|matches!(e,Event::Key{key,pressed:true,repeat:false,..} if *key!=Key::Tab))));
         if !shift{self.shift_chord=false}else if chord{self.shift_chord=true}
         self.strobe=self.burst.is_some()||self.strobe_pad||self.screen==Screen::Perform&&!self.shift_chord&&ctx.input(|i|i.focused&&i.modifiers.shift&&!i.pointer.any_down())&&!ctx.wants_keyboard_input();
 
@@ -592,17 +593,16 @@ impl Desk{
         let freeze_advance=self.freeze.as_ref().map(|(on,start,_)|{let elapsed=self.time-*start;if *on{1.-crate::playback::smooth(elapsed/0.3)}else{crate::playback::smooth(elapsed/0.5)}});
         if let Some((on,start,frozen))=&mut self.freeze{
             let elapsed=self.time-*start;let advance=freeze_advance.unwrap_or(1.);
-            for (id,p) in &mut out{if pyro.contains(id){continue}let old=frozen.entry(*id).or_insert(*p);*old=old.blend(*p,advance);*p=*old;}
+            for (id,p) in &mut out{if whole(id){continue}let old=frozen.entry(*id).or_insert(*p);*old=old.blend(*p,advance);*p=*old;}
             if !*on && elapsed>=0.5{self.freeze=None;}
         }
         self.apply_post_fx(&mut out);
-        if self.pyro_locked{for id in &pyro{if let Some(l)=out.get_mut(id){l.dim=0.;}}}
 
         let dmx_source=if self.blind{
             let mut dmx_out=self.dmx_source();
             self.finalize_evaluated(&mut dmx_out);
             if let Some(advance)=freeze_advance{
-                for (id,p) in &mut dmx_out{if pyro.contains(id){continue}let old=self.freeze_dmx.entry(*id).or_insert(*p);*old=old.blend(*p,advance);*p=*old;}
+                for (id,p) in &mut dmx_out{if whole(id){continue}let old=self.freeze_dmx.entry(*id).or_insert(*p);*old=old.blend(*p,advance);*p=*old;}
             }
             self.apply_post_fx(&mut dmx_out);
             self.dmx_looks.clone_from(&dmx_out);
@@ -611,6 +611,31 @@ impl Desk{
             if let Some((_,_,frozen))=&self.freeze{self.freeze_dmx.clone_from(frozen);}
             None
         };
+
+        self.levels=output::frames(&self.show,dmx_source.as_ref().unwrap_or(&out),self.beat);
+        for (&(u,ch),&val) in &self.parked{if ch<512{let frame=self.levels.entry(u).or_insert([0;512]);frame[ch]=val;}}
+        // After unlock, a pyro fixture stays held until its level has been zero once: a whole machine by its
+        // look level and any parked/overridden channel, a laser module of a multi-function light by its bytes.
+        if !self.unlock_hold.is_empty(){
+            let mut hold=std::mem::take(&mut self.unlock_hold);
+            let looks=dmx_source.as_ref().unwrap_or(&out);
+            hold.retain(|id|{
+                let Some((whole,chs))=pyro.get(id)else{return false};
+                let f=self.show.fixture(*id);
+                let byte=|&(u,c):&(u16,usize)|self.levels.get(&u).map_or(0,|b|b[c]);
+                let forced=|&(u,c):&(u16,usize)|self.parked.contains_key(&(u,c))||f.is_some_and(|f|f.universe==u&&f.channels.contains_key(&(c+1-f.address as usize)));
+                let zero=if *whole{looks.get(id).is_none_or(|l|l.dim<=0.004)&&chs.iter().filter(|c|forced(c)).all(|c|byte(c)==0)}else{chs.iter().all(|c|byte(c)==0)};
+                !zero
+            });
+            self.unlock_hold=hold;
+        }
+        // The pyro lock: the last step before frames leave.
+        for (id,(is_whole,chs)) in &pyro{
+            if !(self.pyro_locked||self.unlock_hold.contains(id)){continue}
+            for &(u,c) in chs{if let Some(b)=self.levels.get_mut(&u){b[c]=0;}}
+            if *is_whole{if let Some(l)=out.get_mut(id){l.dim=0.;}}
+        }
+        let hazard:Vec<(u16,usize)>=pyro.values().flat_map(|m|m.1.iter().copied()).collect();
 
         self.spinning=false;
         self.phases.retain(|id,_|out.contains_key(id));
@@ -625,10 +650,7 @@ impl Desk{
             self.spinning |= active && (o.prism && o.prism_spin!=0. || o.gobo.is_some() && (o.gobo_spin!=0. || o.shake || o.gobo==Some(usize::MAX)));
         }
         self.live=out;
-        self.levels=output::frames(&self.show,dmx_source.as_ref().unwrap_or(&self.live),self.beat);
-        for (&(u,ch),&val) in &self.parked{if ch<512{let frame=self.levels.entry(u).or_insert([0;512]);frame[ch]=val;}}
-        if self.pyro_locked{let mut levels=std::mem::take(&mut self.levels);self.lock_frames(&mut levels,&pyro);self.levels=levels;}
-        if let Err(e)=self.output.tick(&self.levels){self.output.stop();self.notify(format!("Output stopped. {e}"),true);}
+        if let Err(e)=self.output.tick(&self.levels,&hazard){self.output.stop();self.notify(format!("Output stopped. {e}"),true);}
     }
     pub fn store_preset(&mut self,kind:PresetKind,name:&str)->u32{
         let ids:Vec<u32>=if self.sel.is_empty(){self.show.fixtures.iter().map(|f|f.id).collect()}else{self.sel.iter().copied().collect()};

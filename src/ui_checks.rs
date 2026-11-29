@@ -769,3 +769,19 @@ fn shift_strobes_while_freeze_or_flash_is_held() {
         assert!(!d.strobe, "a key pressed during Shift is a chord");
     }
 }
+
+/// m-1: key-repeat of a held key is not a chord: Shift still strobes.
+#[test]
+fn key_repeat_does_not_cancel_shift_strobe() {
+    let (mut d, c) = desk(); d.go_to(Screen::Perform);
+    let run = |d: &mut Desk, t: f64, shift: bool, events: Vec<Event>| {
+        let _ = c.run(egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, WIDE)), time: Some(t), events, focused: true,
+            modifiers: if shift { Modifiers::SHIFT } else { Modifiers::NONE }, ..Default::default() }, |ctx| d.ui(ctx));
+    };
+    run(&mut d, 0.1, false, vec![]);
+    run(&mut d, 0.2, false, vec![key(Key::Num8, true, Modifiers::NONE)]);
+    run(&mut d, 0.3, true, vec![]);
+    assert!(d.strobe);
+    run(&mut d, 0.4, true, vec![Event::Key { key: Key::Num8, physical_key: None, pressed: true, repeat: true, modifiers: Modifiers::SHIFT }]);
+    assert!(d.strobe, "a repeat of the held flash key must not stop the strobe");
+}

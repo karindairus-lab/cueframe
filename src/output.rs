@@ -242,8 +242,23 @@ pub fn discover_artnet() -> Vec<ArtNetNode> {
     nodes
 }
 
+/// A frame older than this means the UI has stopped ticking (a blocking dialog, a hang): the sender
+/// then zeroes the pyro/laser channels instead of repeating a burst that is no longer being timed.
+pub const STALE: Duration = Duration::from_millis(200);
+/// What the UI last handed the sender: the frame, the pyro/laser slots, and when.
+struct Latest { frames: Frames, hazard: Vec<(u16, usize)>, at: Instant }
+impl Latest {
+    /// The frame to send now: as given, or with hazard slots zeroed once it is stale.
+    fn current(&self) -> Frames {
+        let mut data = self.frames.clone();
+        if self.at.elapsed() > STALE {
+            for &(u, c) in &self.hazard { if let Some(b) = data.get_mut(&u) { if c < 512 { b[c] = 0; } } }
+        }
+        data
+    }
+}
 struct Sender {
-    frames: Arc<Mutex<Frames>>,
+    frames: Arc<Mutex<Latest>>,
     running: Arc<AtomicBool>,
     count: Arc<AtomicU64>,
     thread: thread::JoinHandle<io::Result<()>>,
@@ -287,7 +302,7 @@ impl Output {
     pub fn start(&mut self) -> io::Result<()> {
         if self.sender.is_some() { return Ok(()); }
         let protocol = self.protocol;
-        let frames = Arc::new(Mutex::new(Frames::new()));
+        let frames = Arc::new(Mutex::new(Latest { frames: Frames::new(), hazard: vec![], at: Instant::now() }));
         let running = Arc::new(AtomicBool::new(true));
         let count = Arc::new(AtomicU64::new(0));
         let (latest, run, packets) = (frames.clone(), running.clone(), count.clone());
@@ -322,7 +337,7 @@ impl Output {
                     let live = run.load(Ordering::Acquire);
                     let empty = [0u8; 512];
                     let buf = if live {
-                        let data = latest.lock().map_err(|_| io::Error::other("Lost the lighting frame"))?;
+                        let data = latest.lock().map_err(|_| io::Error::other("Lost the lighting frame"))?.current();
                         data.get(&usb_univ).copied().unwrap_or(empty)
                     } else {
                         empty
@@ -374,13 +389,18 @@ impl Output {
             loop {
                 let live = run.load(Ordering::Acquire);
                 let data = if live {
-                    latest.lock().map_err(|_| io::Error::other("Lost the lighting frame"))?.clone()
+                    latest.lock().map_err(|_| io::Error::other("Lost the lighting frame"))?.current()
                 } else {
                     Frames::new()
                 };
                 for &universe in &active {
                     if !data.contains_key(&universe) {
-                        for _ in 0..if protocol == Protocol::Sacn { 3 } else { 1 } {
+                        // sACN receivers ignore the data of Stream_Terminated packets, so ordinary zero
+                        // frames go first; only then is the stream terminated.
+                        if protocol == Protocol::Sacn {
+                            for _ in 0..3 { send(universe, &[0; 512], false)?; }
+                            for _ in 0..3 { send(universe, &[0; 512], true)?; }
+                        } else {
                             send(universe, &[0; 512], true)?;
                         }
                     }
@@ -402,7 +422,8 @@ impl Output {
         Ok(())
     }
 
-    pub fn tick(&mut self, frames: &Frames) -> io::Result<()> {
+    /// Hands the sender the next frame and the pyro/laser slots it must cut if frames stop arriving.
+    pub fn tick(&mut self, frames: &Frames, hazard: &[(u16, usize)]) -> io::Result<()> {
         let Some(s) = &self.sender else { return Ok(()) };
         if s.thread.is_finished() {
             let s = self.sender.take().unwrap();
@@ -411,7 +432,9 @@ impl Output {
         }
         self.sent = s.count.load(Ordering::Relaxed);
         let mut latest = s.frames.lock().map_err(|_| io::Error::other("Lost the lighting frame"))?;
-        if *latest != *frames { latest.clone_from(frames); }
+        if latest.frames != *frames { latest.frames.clone_from(frames); }
+        if latest.hazard != hazard { latest.hazard = hazard.to_vec(); }
+        latest.at = Instant::now();
         Ok(())
     }
 

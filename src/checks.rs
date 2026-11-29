@@ -668,7 +668,7 @@ fn midi_wing_maps_scene_faders_group_masters_and_beat_fx(){
     assert_eq!(d.levels[&1][19],0,"locked: flame DMX stays zero");
     d.show.programmer.remove(&fid);
     d.handle_midi_message(midi::Message::Control(0x90,36,0),None);
-    d.set_pyro_locked(false);
+    d.set_pyro_locked(false);tick_at(&mut d,&ctx,1.02); // unlocking holds pyro until it has been at zero once
     d.handle_midi_message(midi::Message::Control(0x90,36,127),None);
     assert_eq!(d.fx_triggers.len(),1);
     tick_at(&mut d,&ctx,1.05);
@@ -791,6 +791,18 @@ fn pyro_lock_catches_every_profile_route(){
     let q=show.profiles.iter().position(|p|p.name.contains("Pyro Flame Jet")).expect("qxf profile");
     assert!(!show.profiles[q].is_effect());
     ids.push(("qxf name",show.patch(q,"Unit 4",3,1,1,false).unwrap()[0]));
+    // QXF <Type>Laser</Type>: no word in the name or channels says laser.
+    let qxf=dir.0.join("galactic.qxf");
+    fs::write(&qxf,r#"<?xml version="1.0"?><FixtureDefinition xmlns="http://www.qlcplus.org/FixtureDefinition"><Manufacturer>Acme</Manufacturer><Model>Galactic RGB-300</Model><Type>Laser</Type><Channel Name="Pattern"><Group Byte="0">Effect</Group></Channel><Channel Name="Size"><Group Byte="0">Effect</Group></Channel><Mode Name="2ch"><Channel Number="0">Pattern</Channel><Channel Number="1">Size</Channel></Mode></FixtureDefinition>"#).unwrap();
+    files::import_patch(&qxf,&mut show).unwrap();
+    let q=show.profiles.iter().position(|p|p.name.contains("Galactic RGB-300")).expect("qxf laser");
+    ids.push(("qxf type laser",show.patch(q,"Unit 5",3,10,1,false).unwrap()[0]));
+    // OFL JSON with categories ["Laser"].
+    let ofl=dir.0.join("scorpion.json");
+    fs::write(&ofl,json!({"name":"Scorpion Storm FX RGB","categories":["Laser"],"availableChannels":{"Mode":{"capability":{"type":"Generic"}},"Pattern":{"capability":{"type":"Generic"}}},"modes":[{"name":"2ch","channels":["Mode","Pattern"]}]}).to_string()).unwrap();
+    files::import_patch(&ofl,&mut show).unwrap();
+    let o=show.profiles.iter().position(|p|p.name.contains("Scorpion Storm")).expect("ofl laser");
+    ids.push(("ofl category laser",show.patch(o,"Unit 6",3,20,1,false).unwrap()[0]));
     // Saved and reopened as .lumora.
     let path=dir.0.join("routes.lumora");files::save(&path,&show).unwrap();
     let mut d=Desk::open_document(&path).unwrap();let ctx=egui::Context::default();
@@ -1003,4 +1015,131 @@ fn midi_level_edits_mark_the_show_dirty(){
         assert!(!d.dirty);d.handle_midi_message(midi::Message::Control(0xb0,9,40),None);
         assert!(d.dirty,"{target} must mark the show dirty");
     }
+}
+
+/// I-3: a multi-function light flagged for a laser module loses only its laser channels;
+/// a moving head whose "Sparkle" wheel is not a spark machine is untouched (pan/tilt never forced to 0).
+#[test]
+fn pyro_lock_zeroes_only_hazard_channels_of_multi_function_lights(){
+    let lib=catalog::Catalog::installed().unwrap();
+    let mode=|brand:&str,model:&str|{let i=lib.entries.iter().position(|e|e.brand==brand&&e.model==model).unwrap();lib.modes(i).unwrap().remove(0)};
+    let gig=mode("Chauvet","GigBAR 2");let vary=mode("JB-Lighting","Varyscan P7");
+    let laser_ch:Vec<usize>=gig.labels.iter().enumerate().filter(|(_,l)|l.contains("Laser")).map(|(i,_)|i).collect();
+    assert_eq!(laser_ch.len(),2);
+    let mut show=Show::default();
+    show.profiles.push(gig.clone());let g=show.patch(show.profiles.len()-1,"Bar",1,1,1,false).unwrap()[0];
+    show.profiles.push(vary.clone());let v=show.patch(show.profiles.len()-1,"Spot",1,100,1,false).unwrap()[0];
+    let mut d=Desk::new(show);let ctx=egui::Context::default();assert!(d.pyro_locked);
+    for id in [g,v]{d.show.programmer.insert(id,Program{dim:1.,pan:40.,tilt:20.,rgb:[255,0,0],..Default::default()});
+        let n=d.show.profiles[d.show.fixture(id).unwrap().profile].channels.len();
+        for i in 0..n{d.show.fixtures.iter_mut().find(|f|f.id==id).unwrap().channels.insert(i,77);}}
+    tick_at(&mut d,&ctx,1.0);
+    let gb=patched_bytes(&d,g);
+    for (i,b) in gb.iter().enumerate(){if laser_ch.contains(&i){assert_eq!(*b,0,"GigBAR laser channel {i}")}else{assert_eq!(*b,77,"GigBAR channel {i} ({}) must pass",gig.labels[i])}}
+    assert!(patched_bytes(&d,v).iter().all(|b|*b==77),"Varyscan untouched (pan/tilt included)");
+    assert!(d.live[&g].dim>0.9&&d.live[&v].dim>0.9,"preview keeps the lights");
+    assert!(!model::hazard_text("Sparkle")&&!model::hazard_text("beamZ SparkleWall")&&model::hazard_text("Sparkular"));
+}
+/// m-4: unlocking fires nothing: each pyro fixture stays at zero until its level has been zero once.
+#[test]
+fn unlocking_fires_nothing_until_the_level_has_been_zero(){
+    let mut show=Show::default();show.profiles.push(template("DMX flame machine (1"));
+    let f=show.patch(show.profiles.len()-1,"Flame",1,1,1,false).unwrap()[0];
+    let mut d=Desk::new(show);let ctx=egui::Context::default();
+    d.show.programmer.insert(f,Program{dim:1.,..Default::default()});d.parked.insert((1,0),255);
+    tick_at(&mut d,&ctx,1.0);assert_eq!(d.levels[&1][0],0);
+    d.run_command_line("pyro unlock").unwrap();
+    tick_at(&mut d,&ctx,1.1);assert_eq!(d.levels[&1][0],0,"unlock with the flame up must not fire");assert_eq!(d.live[&f].dim,0.);
+    d.parked.clear();tick_at(&mut d,&ctx,1.2);assert_eq!(d.levels[&1][0],0,"programmer still at 100%");
+    d.show.programmer.insert(f,Program{dim:0.,..Default::default()});tick_at(&mut d,&ctx,1.3);
+    d.show.programmer.insert(f,Program{dim:1.,..Default::default()});tick_at(&mut d,&ctx,1.4);
+    assert_eq!(d.levels[&1][0],255,"after being at zero once, the flame follows its level");
+}
+/// m-3: freeze never holds a flame on, in normal and Blind output.
+#[test]
+fn freeze_never_holds_a_flame_on(){
+    for blind in [false,true]{
+        let mut show=Show::default();show.profiles.push(template("DMX flame machine (1"));
+        let f=show.patch(show.profiles.len()-1,"Flame",1,1,1,false).unwrap()[0];
+        let empty=show.id();show.scenes.push(Scene{id:empty,name:"Empty".into(),level:1.,..Default::default()});
+        let mut d=Desk::new(show);let ctx=egui::Context::default();d.set_pyro_locked(false);tick_at(&mut d,&ctx,0.5);
+        d.show.programmer.insert(f,Program{dim:1.,..Default::default()});tick_at(&mut d,&ctx,1.0);
+        assert_eq!(d.levels[&1][0],255);
+        if blind{d.set_blind(true);tick_at(&mut d,&ctx,1.05);}
+        d.freeze_pad=true;tick_at(&mut d,&ctx,1.1);tick_at(&mut d,&ctx,1.6);
+        // Drop the live flame without ending the freeze: in Blind a scene switch clears the live programmer.
+        if blind{d.switch_scene(empty,false,Some(0.));}else{d.show.programmer.clear();}
+        assert!(d.freeze.is_some());
+        tick_at(&mut d,&ctx,1.7);tick_at(&mut d,&ctx,2.5);
+        assert_eq!(d.levels[&1][0],0,"blind={blind}: freeze held the flame on");
+    }
+}
+/// m-3: Apply mid scene-fade in Blind continues DMX from what DMX showed (no jump to the preview's start).
+#[test]
+fn apply_blind_mid_fade_continues_from_dmx(){
+    let (mut d,a,b,[s1,..])=blind_rig();let ctx=egui::Context::default();
+    d.sel=[b].into_iter().collect();d.edit_lamps(|p|p.dim=1.);tick_at(&mut d,&ctx,1.0);
+    d.set_blind(true);d.sel=[a].into_iter().collect();d.edit_lamps(|p|p.dim=1.);
+    d.switch_scene(s1,false,Some(2.0));tick_at(&mut d,&ctx,1.5);
+    let before=dimmer(&d,a);assert!(before<70,"DMX A mid fade {before}");
+    d.apply_blind();tick_at(&mut d,&ctx,1.55);
+    let after=dimmer(&d,a);assert!(after<=before as u16 as u8+90,"Apply jumped A from {before} to {after}");
+    tick_at(&mut d,&ctx,3.5);assert_eq!(dimmer(&d,a),255);
+}
+/// m-6: Apply while freeze is held changes nothing on DMX until the freeze is released.
+#[test]
+fn apply_blind_under_freeze_waits_for_release(){
+    let (mut d,a,_,_)=blind_rig();let ctx=egui::Context::default();
+    tick_at(&mut d,&ctx,1.0);
+    d.set_blind(true);d.sel=[a].into_iter().collect();d.edit_lamps(|p|p.dim=1.);
+    d.freeze_pad=true;tick_at(&mut d,&ctx,1.1);tick_at(&mut d,&ctx,1.5);
+    d.apply_blind();
+    for k in 1..=10{tick_at(&mut d,&ctx,1.5+k as f64*0.1);assert_eq!(dimmer(&d,a),0,"Apply under freeze changed DMX");}
+    d.freeze_pad=false;tick_at(&mut d,&ctx,2.6);tick_at(&mut d,&ctx,3.5);
+    assert_eq!(dimmer(&d,a),255,"released: the applied look arrives");
+}
+fn udp_listener(port:u16)->std::net::UdpSocket{
+    let s=std::net::UdpSocket::bind(("127.0.0.1",port)).unwrap_or_else(|e|panic!("bind 127.0.0.1:{port}: {e}"));
+    s.set_read_timeout(Some(std::time::Duration::from_millis(60))).unwrap();s
+}
+/// Packets already queued, plus any arriving within a short window (bounded: the sender never goes quiet).
+fn drain(s:&std::net::UdpSocket)->Vec<Vec<u8>>{
+    let until=std::time::Instant::now()+std::time::Duration::from_millis(40);
+    let mut out=vec![];let mut buf=[0u8;1024];
+    while std::time::Instant::now()<until{if let Ok(n)=s.recv(&mut buf){out.push(buf[..n].to_vec());}else{break}}
+    out
+}
+/// I-2: when the UI stops ticking (a blocking dialog), the sender zeroes pyro channels of a stale frame.
+#[test]
+fn stale_frames_drop_pyro_channels_in_the_sender(){
+    let rx=udp_listener(6454);
+    let mut show=Show::default();show.profiles.push(template("DMX flame machine (1"));
+    let f=show.patch(show.profiles.len()-1,"Flame",1,1,1,false).unwrap()[0];
+    let w=show.patch(3,"Lamp",1,10,1,false).unwrap()[0];
+    let mut d=Desk::new(show);let ctx=egui::Context::default();d.set_pyro_locked(false);tick_at(&mut d,&ctx,0.2);
+    d.show.programmer.insert(f,Program{dim:1.,..Default::default()});d.show.programmer.insert(w,Program{dim:0.8,..Default::default()});
+    tick_at(&mut d,&ctx,0.5);tick_at(&mut d,&ctx,1.0);
+    d.output.protocol=output::Protocol::ArtNet;d.output.dest="127.0.0.1".into();d.output.start().unwrap();
+    tick_at(&mut d,&ctx,1.05);std::thread::sleep(std::time::Duration::from_millis(80));
+    let live=drain(&rx);let last=live.last().expect("Art-Net packets");assert_eq!((last[18],last[18+9]),(255,204));
+    std::thread::sleep(std::time::Duration::from_millis(400)); // UI blocked: no tick
+    let _=drain(&rx);std::thread::sleep(std::time::Duration::from_millis(60));
+    let stale=drain(&rx);let last=stale.last().expect("still sending");
+    assert_eq!((last[18],last[18+9]),(0,204),"stale frame: flame cut, lamp kept");
+    tick_at(&mut d,&ctx,1.6);std::thread::sleep(std::time::Duration::from_millis(50));let fresh=drain(&rx);
+    assert_eq!(fresh.last().unwrap()[18],255,"fresh frames carry the flame again");
+    d.output.stop();
+}
+/// I-4: stopping sACN sends ordinary zero frames before the Stream_Terminated ones.
+#[test]
+fn sacn_stop_sends_zero_frames_before_terminating(){
+    let rx=udp_listener(5568);
+    let mut o=output::Output::default();o.protocol=output::Protocol::Sacn;o.dest="127.0.0.1".into();o.start().unwrap();
+    let mut frames=output::Frames::new();frames.insert(1,[0;512]);frames.get_mut(&1).unwrap()[0]=180;
+    o.tick(&frames,&[]).unwrap();std::thread::sleep(std::time::Duration::from_millis(80));
+    o.stop();std::thread::sleep(std::time::Duration::from_millis(40));
+    let pk:Vec<(u8,u8)>=drain(&rx).iter().filter(|p|p.len()==638&&u16::from_be_bytes([p[113],p[114]])==1).map(|p|(p[112],p[126])).collect();
+    let last_live=pk.iter().rposition(|x|x.1==180).expect("live frames");
+    let tail=&pk[last_live+1..];
+    assert_eq!(tail,&[(0,0),(0,0),(0,0),(0x40,0),(0x40,0),(0x40,0)],"tail {tail:?}");
 }

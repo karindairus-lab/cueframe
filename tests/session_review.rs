@@ -170,7 +170,7 @@ fn review_network_on_loopback() {
         let listener=UdpSocket::bind(("127.0.0.1",port)).expect("Loopback receiver must bind to verify packet delivery");
         listener.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
         let mut sender=output::Output::default();sender.protocol=protocol;sender.dest="127.0.0.1".into();sender.start().unwrap();
-        let mut frames=output::Frames::new();frames.insert(2,[73;512]);sender.tick(&frames).unwrap();
+        let mut frames=output::Frames::new();frames.insert(2,[73;512]);sender.tick(&frames,&[]).unwrap();
         let mut data=[0;1024];let size=listener.recv(&mut data).unwrap();sender.stop();
         let offset=if protocol==output::Protocol::ArtNet{18}else{126};assert_eq!(&data[offset..size],&[73;512]);println!("{protocol:?} loopback: received {size} bytes, all 512 levels match.");
     }
