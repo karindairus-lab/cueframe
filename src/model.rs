@@ -70,6 +70,9 @@ pub struct Profile{pub name:String,pub kind:String,pub channels:Vec<String>,pub 
     #[serde(default,skip_serializing_if="Vec::is_empty")] pub shutter:Vec<ShutterRange>,
     #[serde(default,skip_serializing_if="Vec::is_empty")] pub gobos:Vec<crate::optics::GoboSlot>,
     #[serde(default,skip_serializing_if="Vec::is_empty")] pub prism_on:Vec<[u8;2]>,
+    /// Imported without a fixture type (GDTF, or QXF/OFL of an unknown type) and with channels the
+    /// importer could not identify: those channels could be laser or pyro controls, so the lock holds them.
+    #[serde(default,skip_serializing_if="std::ops::Not::not")] pub unverified:bool,
 }
 #[derive(Clone,Copy,Serialize,Deserialize,Debug,PartialEq)]
 #[serde(rename_all="lowercase")]
@@ -86,9 +89,15 @@ impl Profile{
     pub fn is_pyro(&self)->bool{
         self.channels.iter().any(|c|c=="arm"||c=="laserMode")
             ||hazard_text(&self.kind)||hazard_text(&self.name)||self.labels.iter().any(|l|hazard_text(l))
+            ||self.unverified&&self.channels.iter().any(|c|c=="unused")
+    }
+    /// A pyro/laser machine as a whole: an effect kind (any case), or a safety/arm channel.
+    pub fn pyro_whole(&self)->bool{
+        ["laser","flame machine","co2 jet","spark machine","confetti"].iter().any(|k|self.kind.eq_ignore_ascii_case(k))
+            ||self.channels.iter().any(|c|c=="arm")||self.labels.iter().any(|l|has_word(l,"arm")||has_word(l,"safety"))
     }
 
-    pub fn new(name:&str,kind:&str,attrs:&str)->Self{Self{name:name.into(),kind:kind.into(),channels:attrs.split_whitespace().map(String::from).collect(),pan:540.,tilt:270.,defaults:vec![],labels:vec![],wheel:vec![],shutter:vec![],gobos:vec![],prism_on:vec![]}}
+    pub fn new(name:&str,kind:&str,attrs:&str)->Self{Self{name:name.into(),kind:kind.into(),channels:attrs.split_whitespace().map(String::from).collect(),pan:540.,tilt:270.,defaults:vec![],labels:vec![],wheel:vec![],shutter:vec![],gobos:vec![],prism_on:vec![],unverified:false}}
     pub fn default_byte(&self,attr:&str)->Option<u8>{
         self.channels.iter().position(|a|a==attr).and_then(|i|self.defaults.get(i).copied())
     }
@@ -123,10 +132,22 @@ impl Profile{
 pub fn hazard_text(s:&str)->bool{
     let b=s.as_bytes();
     let has=|n:&str|b.windows(n.len()).any(|w|w.eq_ignore_ascii_case(n.as_bytes()));
-    if ["flame","laser","pyro","co2","co₂","confetti","spark","cryo","streamer","firework","gerb"].iter().any(|n|has(n)){return true}
-    // "fire" only as its own word, so a "Fireball" PAR is not taken for a flame unit.
-    b.windows(4).enumerate().any(|(i,w)|w.eq_ignore_ascii_case(b"fire")
-        &&(i==0||!b[i-1].is_ascii_alphabetic())&&b.get(i+4).is_none_or(|c|!c.is_ascii_alphabetic()))
+    if ["flame","laser","pyro","co2","co₂","confetti","cryo","streamer","firework","gerb"].iter().any(|n|has(n)){return true}
+    // "spark" but not "sparkle" (an effect wheel or LED glitter); "fire" only as its own word ("Fireball" is a PAR).
+    b.windows(5).enumerate().any(|(i,w)|w.eq_ignore_ascii_case(b"spark")&&!b.get(i+5..i+7).is_some_and(|t|t.eq_ignore_ascii_case(b"le")))
+        ||has_word(s,"fire")
+}
+/// Case-insensitive whole-word match (ASCII letters delimit words).
+fn has_word(s:&str,w:&str)->bool{
+    let b=s.as_bytes();let n=w.len();
+    b.windows(n).enumerate().any(|(i,x)|x.eq_ignore_ascii_case(w.as_bytes())&&(i==0||!b[i-1].is_ascii_alphabetic())&&b.get(i+n).is_none_or(|c|!c.is_ascii_alphabetic()))
+}
+/// What the pyro lock holds at zero for one fixture.
+pub struct PyroMask{
+    /// The whole fixture is a pyro/laser machine (its preview is dark and freeze skips it).
+    pub whole:bool,
+    /// Channel offsets held at zero.
+    pub channels:Vec<usize>,
 }
 fn profiles()->Vec<Profile>{[
     ("Moving wash · 11","Moving head","pan panFine tilt tiltFine speed dimmer strobe red green blue white"),
@@ -212,6 +233,23 @@ impl Show{
     /// The single pyro/laser classification used by the lock (DMX, preview and triggers).
     /// A fixture patched with a generic profile still counts when its own name says flame, laser and so on.
     pub fn is_pyro(&self,f:&Fixture)->bool{hazard_text(&f.name)||self.profiles.get(f.profile).is_none_or(Profile::is_pyro)}
+    /// None for an ordinary light. A pyro/laser machine (effect kind or safety/arm channel) is held whole.
+    /// Any other flagged fixture (a light with a laser module, say) loses only the channels that can be
+    /// identified as hazards: laser-mode, a hazard label, or an unidentified channel of an unverified import.
+    /// If none can be identified, every channel except pan/tilt is held: a moving light never has its
+    /// position forced to zero.
+    pub fn pyro_mask(&self,f:&Fixture)->Option<PyroMask>{
+        if !self.is_pyro(f){return None}
+        let Some(p)=self.profiles.get(f.profile)else{return Some(PyroMask{whole:true,channels:(0..512).collect()})};
+        if p.pyro_whole(){return Some(PyroMask{whole:true,channels:(0..p.channels.len()).collect()})}
+        let motion=|i:usize|matches!(p.channels[i].as_str(),"pan"|"panFine"|"tilt"|"tiltFine");
+        let hazard:Vec<usize>=(0..p.channels.len()).filter(|&i|!motion(i)&&(p.channels[i]=="laserMode"
+            ||p.labels.get(i).is_some_and(|l|hazard_text(l))||p.unverified&&p.channels[i]=="unused")).collect();
+        // Every channel a hazard: it is a pyro/laser machine, so it is held (and dark in the preview) as a whole.
+        let lights=(0..p.channels.len()).filter(|&i|!motion(i)).count();
+        if !hazard.is_empty(){return Some(PyroMask{whole:hazard.len()==lights,channels:hazard})}
+        Some(PyroMask{whole:true,channels:(0..p.channels.len()).filter(|&i|!motion(i)).collect()})
+    }
     pub fn scene(&self,id:u32)->Option<&Scene>{self.scenes.iter().find(|s|s.id==id)}
     pub fn preset(&self,id:u32)->Option<&Preset>{self.presets.iter().find(|p|p.id==id)}
     pub fn resolve_presets(&self,fixture_id:u32,mut p:Program)->Program{
