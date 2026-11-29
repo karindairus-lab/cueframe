@@ -10,7 +10,7 @@ pub struct GpuVertex {
     pub pos: [f32; 3],
     pub normal: [f32; 3],
     pub color: [f32; 3],
-    pub emissive: f32,
+    pub mat: f32,
 }
 
 pub struct GpuArtQuad {
@@ -21,6 +21,7 @@ pub struct GpuArtQuad {
     pub width: usize,
     pub height: usize,
     pub rgb: Vec<u8>,
+    pub shape: crate::stage_tools::LedShape,
 }
 
 pub struct GpuFrameInput {
@@ -77,6 +78,9 @@ pub struct GpuStage {
     color_tex: Option<glow::Texture>,
     depth_tex: Option<glow::Texture>,
     fbo_size: [i32; 2],
+    bloom_fbo: [Option<glow::Framebuffer>; 2],
+    bloom_tex: [Option<glow::Texture>; 2],
+    bloom_size: [i32; 2],
     gobo_textures: [Option<glow::Texture>; 14],
     custom_gobos: HashMap<u64, glow::Texture>,
     prog_ground: glow::Program,
@@ -85,6 +89,7 @@ pub struct GpuStage {
     prog_beam: glow::Program,
     prog_pool: glow::Program,
     prog_sprite: glow::Program,
+    prog_blur: glow::Program,
     prog_resolve: glow::Program,
 }
 
@@ -119,6 +124,7 @@ impl GpuStage {
             let prog_beam = compile_program(&gl, POS_VERT, BEAM_FRAG)?;
             let prog_pool = compile_program(&gl, POS_VERT, POOL_FRAG)?;
             let prog_sprite = compile_program(&gl, SPRITE_VERT, SPRITE_FRAG)?;
+            let prog_blur = compile_program(&gl, FULLSCREEN_VERT, BLUR_FRAG)?;
             let prog_resolve = compile_program(&gl, FULLSCREEN_VERT, RESOLVE_FRAG)?;
 
             Ok(Self {
@@ -140,6 +146,9 @@ impl GpuStage {
                 color_tex: None,
                 depth_tex: None,
                 fbo_size: [0, 0],
+                bloom_fbo: [None, None],
+                bloom_tex: [None, None],
+                bloom_size: [0, 0],
                 gobo_textures: [const { None }; 14],
                 custom_gobos: HashMap::new(),
                 prog_ground,
@@ -148,45 +157,67 @@ impl GpuStage {
                 prog_beam,
                 prog_pool,
                 prog_sprite,
+                prog_blur,
                 prog_resolve,
             })
         }
     }
 
     unsafe fn ensure_fbo(&mut self, w: i32, h: i32) {
-        if self.fbo_size == [w, h] && self.fbo.is_some() {
-            return;
+        let bw = (w / 2).max(1);
+        let bh = (h / 2).max(1);
+        if self.fbo_size != [w, h] || self.fbo.is_none() {
+            let gl = &self.gl;
+            if let Some(f) = self.fbo.take() { gl.delete_framebuffer(f); }
+            if let Some(t) = self.color_tex.take() { gl.delete_texture(t); }
+            if let Some(t) = self.depth_tex.take() { gl.delete_texture(t); }
+
+            let color_tex = gl.create_texture().unwrap();
+            gl.bind_texture(glow::TEXTURE_2D, Some(color_tex));
+            gl.tex_image_2d(glow::TEXTURE_2D, 0, glow::RGBA16F as i32, w, h, 0, glow::RGBA, glow::FLOAT, glow::PixelUnpackData::Slice(None));
+            gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_MIN_FILTER, glow::LINEAR as i32);
+            gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_MAG_FILTER, glow::LINEAR as i32);
+            gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_WRAP_S, glow::CLAMP_TO_EDGE as i32);
+            gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_WRAP_T, glow::CLAMP_TO_EDGE as i32);
+
+            let depth_tex = gl.create_texture().unwrap();
+            gl.bind_texture(glow::TEXTURE_2D, Some(depth_tex));
+            gl.tex_image_2d(glow::TEXTURE_2D, 0, glow::DEPTH_COMPONENT24 as i32, w, h, 0, glow::DEPTH_COMPONENT, glow::UNSIGNED_INT, glow::PixelUnpackData::Slice(None));
+            gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_MIN_FILTER, glow::NEAREST as i32);
+            gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_MAG_FILTER, glow::NEAREST as i32);
+            gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_WRAP_S, glow::CLAMP_TO_EDGE as i32);
+            gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_WRAP_T, glow::CLAMP_TO_EDGE as i32);
+
+            let fbo = gl.create_framebuffer().unwrap();
+            gl.bind_framebuffer(glow::FRAMEBUFFER, Some(fbo));
+            gl.framebuffer_texture_2d(glow::FRAMEBUFFER, glow::COLOR_ATTACHMENT0, glow::TEXTURE_2D, Some(color_tex), 0);
+            gl.framebuffer_texture_2d(glow::FRAMEBUFFER, glow::DEPTH_ATTACHMENT, glow::TEXTURE_2D, Some(depth_tex), 0);
+
+            self.fbo = Some(fbo);
+            self.color_tex = Some(color_tex);
+            self.depth_tex = Some(depth_tex);
+            self.fbo_size = [w, h];
         }
-        let gl = &self.gl;
-        if let Some(f) = self.fbo.take() { gl.delete_framebuffer(f); }
-        if let Some(t) = self.color_tex.take() { gl.delete_texture(t); }
-        if let Some(t) = self.depth_tex.take() { gl.delete_texture(t); }
-
-        let color_tex = gl.create_texture().unwrap();
-        gl.bind_texture(glow::TEXTURE_2D, Some(color_tex));
-        gl.tex_image_2d(glow::TEXTURE_2D, 0, glow::RGBA16F as i32, w, h, 0, glow::RGBA, glow::FLOAT, glow::PixelUnpackData::Slice(None));
-        gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_MIN_FILTER, glow::LINEAR as i32);
-        gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_MAG_FILTER, glow::LINEAR as i32);
-        gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_WRAP_S, glow::CLAMP_TO_EDGE as i32);
-        gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_WRAP_T, glow::CLAMP_TO_EDGE as i32);
-
-        let depth_tex = gl.create_texture().unwrap();
-        gl.bind_texture(glow::TEXTURE_2D, Some(depth_tex));
-        gl.tex_image_2d(glow::TEXTURE_2D, 0, glow::DEPTH_COMPONENT24 as i32, w, h, 0, glow::DEPTH_COMPONENT, glow::UNSIGNED_INT, glow::PixelUnpackData::Slice(None));
-        gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_MIN_FILTER, glow::NEAREST as i32);
-        gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_MAG_FILTER, glow::NEAREST as i32);
-        gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_WRAP_S, glow::CLAMP_TO_EDGE as i32);
-        gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_WRAP_T, glow::CLAMP_TO_EDGE as i32);
-
-        let fbo = gl.create_framebuffer().unwrap();
-        gl.bind_framebuffer(glow::FRAMEBUFFER, Some(fbo));
-        gl.framebuffer_texture_2d(glow::FRAMEBUFFER, glow::COLOR_ATTACHMENT0, glow::TEXTURE_2D, Some(color_tex), 0);
-        gl.framebuffer_texture_2d(glow::FRAMEBUFFER, glow::DEPTH_ATTACHMENT, glow::TEXTURE_2D, Some(depth_tex), 0);
-
-        self.fbo = Some(fbo);
-        self.color_tex = Some(color_tex);
-        self.depth_tex = Some(depth_tex);
-        self.fbo_size = [w, h];
+        if self.bloom_size != [bw, bh] || self.bloom_fbo[0].is_none() {
+            let gl = &self.gl;
+            for i in 0..2 {
+                if let Some(f) = self.bloom_fbo[i].take() { gl.delete_framebuffer(f); }
+                if let Some(t) = self.bloom_tex[i].take() { gl.delete_texture(t); }
+                let tex = gl.create_texture().unwrap();
+                gl.bind_texture(glow::TEXTURE_2D, Some(tex));
+                gl.tex_image_2d(glow::TEXTURE_2D, 0, glow::RGBA16F as i32, bw, bh, 0, glow::RGBA, glow::FLOAT, glow::PixelUnpackData::Slice(None));
+                gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_MIN_FILTER, glow::LINEAR as i32);
+                gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_MAG_FILTER, glow::LINEAR as i32);
+                gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_WRAP_S, glow::CLAMP_TO_EDGE as i32);
+                gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_WRAP_T, glow::CLAMP_TO_EDGE as i32);
+                let fbo = gl.create_framebuffer().unwrap();
+                gl.bind_framebuffer(glow::FRAMEBUFFER, Some(fbo));
+                gl.framebuffer_texture_2d(glow::FRAMEBUFFER, glow::COLOR_ATTACHMENT0, glow::TEXTURE_2D, Some(tex), 0);
+                self.bloom_fbo[i] = Some(fbo);
+                self.bloom_tex[i] = Some(tex);
+            }
+            self.bloom_size = [bw, bh];
+        }
     }
 
     unsafe fn gobo_texture(&mut self, beam: &GpuBeam) -> Option<glow::Texture> {
@@ -313,20 +344,16 @@ impl GpuStage {
                         glow::PixelUnpackData::Slice(Some(&art.rgb)),
                     );
                     u_f32(gl, self.prog_art, "u_brightness", art.brightness);
-                    let p0 = art.origin;
-                    let p1 = art.origin + art.right;
-                    let p2 = art.origin + art.right + art.down;
-                    let p3 = art.origin + art.down;
-                    let verts = [
-                        ArtVertex { pos: [p0.x, p0.y, p0.z], uv: [0., 0.] },
-                        ArtVertex { pos: [p1.x, p1.y, p1.z], uv: [1., 0.] },
-                        ArtVertex { pos: [p2.x, p2.y, p2.z], uv: [1., 1.] },
-                        ArtVertex { pos: [p0.x, p0.y, p0.z], uv: [0., 0.] },
-                        ArtVertex { pos: [p2.x, p2.y, p2.z], uv: [1., 1.] },
-                        ArtVertex { pos: [p3.x, p3.y, p3.z], uv: [0., 1.] },
-                    ];
+                    let uv_tris = art.shape.uv_triangles();
+                    let verts: Vec<ArtVertex> = uv_tris
+                        .into_iter()
+                        .map(|[u, v]| {
+                            let pt = art.origin + art.right * u + art.down * v;
+                            ArtVertex { pos: [pt.x, pt.y, pt.z], uv: [u, v] }
+                        })
+                        .collect();
                     gl.buffer_data_u8_slice(glow::ARRAY_BUFFER, bytes_of_slice(&verts), glow::STREAM_DRAW);
-                    gl.draw_arrays(glow::TRIANGLES, 0, 6);
+                    gl.draw_arrays(glow::TRIANGLES, 0, verts.len() as i32);
                 }
                 gl.pixel_store_i32(glow::UNPACK_ALIGNMENT, 4);
             }
@@ -380,6 +407,7 @@ impl GpuStage {
                 u_f32(gl, self.prog_beam, "u_tan_half", tan_half);
                 u_f32(gl, self.prog_beam, "u_near", near);
                 u_f32(gl, self.prog_beam, "u_far", far);
+                u_f32(gl, self.prog_beam, "u_time", frame.time);
                 u_f32_2(gl, self.prog_beam, "u_vp_size", vp_w as f32, vp_h as f32);
                 u_i32(gl, self.prog_beam, "u_depth", 0);
                 u_i32(gl, self.prog_beam, "u_gobo", 1);
@@ -398,6 +426,7 @@ impl GpuStage {
                     let offset = delta - b.axis * z0;
                     let r0 = b.near + b.slope * z0;
                     let c_val = offset.dot(offset) - r0 * r0;
+                    u_v3(gl, self.prog_beam, "u_origin", b.origin);
                     u_v3(gl, self.prog_beam, "u_axis", b.axis);
                     u_v3(gl, self.prog_beam, "u_offset", offset);
                     u_v3(gl, self.prog_beam, "u_u_axis", u_axis);
@@ -426,8 +455,9 @@ impl GpuStage {
                     gl.draw_arrays(glow::TRIANGLES, 0, 36);
                 }
 
-                // 5b. Receiver Surface Light Pools
-                gl.disable(glow::CULL_FACE);
+                // 5b. 3D Projective Spotlight & Scenery Illumination
+                gl.enable(glow::CULL_FACE);
+                gl.cull_face(glow::FRONT);
                 gl.use_program(Some(self.prog_pool));
                 if let Some(loc) = gl.get_uniform_location(self.prog_pool, "u_vp") {
                     gl.uniform_matrix_4_f32_slice(Some(&loc), false, &vp_mat);
@@ -449,17 +479,14 @@ impl GpuStage {
                 gl.bind_texture(glow::TEXTURE_2D, fallback_gobo);
 
                 for (b, gtex) in frame.beams.iter().zip(&gobo_texs) {
-                    if !b.has_hit || b.pool_energy <= 0.0001 { continue; }
-                    if (b.end - pj.eye).dot(b.pool_normal) >= 0.0 { continue; }
+                    if b.pool_energy <= 0.0005 { continue; }
                     let (sin_a, cos_a) = b.angle.sin_cos();
                     u_v3(gl, self.prog_pool, "u_origin", b.origin);
                     u_v3(gl, self.prog_pool, "u_axis", b.axis);
                     u_v3(gl, self.prog_pool, "u_bright", b.right);
                     u_v3(gl, self.prog_pool, "u_bfront", b.front);
-                    u_v3(gl, self.prog_pool, "u_pool_center", b.end);
-                    u_v3(gl, self.prog_pool, "u_pool_normal", b.pool_normal);
-                    u_v3(gl, self.prog_pool, "u_inv_u", b.inv_u);
-                    u_v3(gl, self.prog_pool, "u_inv_w", b.inv_w);
+                    u_f32(gl, self.prog_pool, "u_len", b.pool_len);
+                    u_f32(gl, self.prog_pool, "u_hit_len", b.len);
                     u_f32(gl, self.prog_pool, "u_bnear", b.near);
                     u_f32(gl, self.prog_pool, "u_slope", b.slope);
                     u_f32(gl, self.prog_pool, "u_sin", sin_a);
@@ -476,17 +503,9 @@ impl GpuStage {
                         gl.active_texture(glow::TEXTURE1);
                         gl.bind_texture(glow::TEXTURE_2D, fallback_gobo);
                     }
-                    let q = &b.pool_quad;
-                    let verts = [
-                        PosVertex { pos: [q[0].x, q[0].y, q[0].z] },
-                        PosVertex { pos: [q[1].x, q[1].y, q[1].z] },
-                        PosVertex { pos: [q[2].x, q[2].y, q[2].z] },
-                        PosVertex { pos: [q[0].x, q[0].y, q[0].z] },
-                        PosVertex { pos: [q[2].x, q[2].y, q[2].z] },
-                        PosVertex { pos: [q[3].x, q[3].y, q[3].z] },
-                    ];
+                    let verts = beam_box_verts(&b.pool_corners);
                     gl.buffer_data_u8_slice(glow::ARRAY_BUFFER, bytes_of_slice(&verts), glow::STREAM_DRAW);
-                    gl.draw_arrays(glow::TRIANGLES, 0, 6);
+                    gl.draw_arrays(glow::TRIANGLES, 0, 36);
                 }
             }
 
@@ -507,20 +526,43 @@ impl GpuStage {
                 draw_lasers(gl, self.prog_sprite, self.sprite_vao, self.sprite_vbo, &vp_mat, pj, frame.time, &frame.lasers);
             }
 
-            // 7. Fullscreen HDR Bloom + ACES Tone-Mapping Resolve into egui framebuffer
-            gl.bind_framebuffer(glow::FRAMEBUFFER, prev_fbo);
-            if was_scissor { gl.enable(glow::SCISSOR_TEST); }
-            gl.viewport(vp_x, vp_y, vp_w, vp_h);
+            // 7a-7b. Half-res Separable Gaussian HDR Bloom
             gl.disable(glow::DEPTH_TEST);
             gl.disable(glow::CULL_FACE);
             gl.disable(glow::BLEND);
-            gl.depth_mask(true);
+            gl.depth_mask(false);
             gl.bind_vertex_array(Some(self.empty_vao));
+            let [bw, bh] = self.bloom_size;
+            gl.use_program(Some(self.prog_blur));
+            u_i32(gl, self.prog_blur, "u_tex", 0);
+
+            gl.bind_framebuffer(glow::FRAMEBUFFER, self.bloom_fbo[0]);
+            gl.viewport(0, 0, bw, bh);
+            gl.active_texture(glow::TEXTURE0);
+            gl.bind_texture(glow::TEXTURE_2D, self.color_tex);
+            u_i32(gl, self.prog_blur, "u_extract", 1);
+            u_f32_2(gl, self.prog_blur, "u_dir", 1.0 / bw as f32, 0.0);
+            gl.draw_arrays(glow::TRIANGLES, 0, 3);
+
+            gl.bind_framebuffer(glow::FRAMEBUFFER, self.bloom_fbo[1]);
+            gl.viewport(0, 0, bw, bh);
+            gl.bind_texture(glow::TEXTURE_2D, self.bloom_tex[0]);
+            u_i32(gl, self.prog_blur, "u_extract", 0);
+            u_f32_2(gl, self.prog_blur, "u_dir", 0.0, 1.0 / bh as f32);
+            gl.draw_arrays(glow::TRIANGLES, 0, 3);
+
+            // 7c. Fullscreen HDR Bloom + ACES Tone-Mapping Resolve into egui framebuffer
+            gl.bind_framebuffer(glow::FRAMEBUFFER, prev_fbo);
+            if was_scissor { gl.enable(glow::SCISSOR_TEST); }
+            gl.viewport(vp_x, vp_y, vp_w, vp_h);
+            gl.depth_mask(true);
             gl.use_program(Some(self.prog_resolve));
             gl.active_texture(glow::TEXTURE0);
             gl.bind_texture(glow::TEXTURE_2D, self.color_tex);
+            gl.active_texture(glow::TEXTURE1);
+            gl.bind_texture(glow::TEXTURE_2D, self.bloom_tex[1]);
             u_i32(gl, self.prog_resolve, "u_hdr", 0);
-            u_f32_2(gl, self.prog_resolve, "u_texel", 1.0 / vp_w as f32, 1.0 / vp_h as f32);
+            u_i32(gl, self.prog_resolve, "u_bloom", 1);
             gl.draw_arrays(glow::TRIANGLES, 0, 3);
         }
     }
@@ -544,9 +586,11 @@ impl Drop for GpuStage {
             if let Some(f) = self.fbo { gl.delete_framebuffer(f); }
             if let Some(t) = self.color_tex { gl.delete_texture(t); }
             if let Some(t) = self.depth_tex { gl.delete_texture(t); }
+            for f in self.bloom_fbo.into_iter().flatten() { gl.delete_framebuffer(f); }
+            for t in self.bloom_tex.into_iter().flatten() { gl.delete_texture(t); }
             for tex in self.gobo_textures.into_iter().flatten() { gl.delete_texture(tex); }
             for tex in self.custom_gobos.values().copied() { gl.delete_texture(tex); }
-            for prog in [self.prog_ground, self.prog_mesh, self.prog_art, self.prog_beam, self.prog_pool, self.prog_sprite, self.prog_resolve] {
+            for prog in [self.prog_ground, self.prog_mesh, self.prog_art, self.prog_beam, self.prog_pool, self.prog_sprite, self.prog_blur, self.prog_resolve] {
                 gl.delete_program(prog);
             }
         }
@@ -827,17 +871,17 @@ const MESH_VERT: &str = r#"#version 330 core
 layout(location = 0) in vec3 a_pos;
 layout(location = 1) in vec3 a_normal;
 layout(location = 2) in vec3 a_color;
-layout(location = 3) in float a_emissive;
+layout(location = 3) in float a_mat;
 uniform mat4 u_vp;
 out vec3 v_world;
 out vec3 v_normal;
 out vec3 v_color;
-out float v_emissive;
+out float v_mat;
 void main() {
     v_world = a_pos;
     v_normal = a_normal;
     v_color = a_color;
-    v_emissive = a_emissive;
+    v_mat = a_mat;
     gl_Position = u_vp * vec4(a_pos, 1.0);
 }
 "#;
@@ -846,29 +890,57 @@ const MESH_FRAG: &str = r#"#version 330 core
 in vec3 v_world;
 in vec3 v_normal;
 in vec3 v_color;
-in float v_emissive;
+in float v_mat;
 uniform vec3 u_eye;
 uniform float u_far;
 out vec4 frag_color;
 void main() {
     vec3 base = pow(max(v_color, vec3(0.0)), vec3(2.2));
-    if (v_emissive > 0.5) {
-        frag_color = vec4(base * 2.4, 1.0);
-        return;
-    }
     vec3 n = normalize(v_normal);
     vec3 view_dir = normalize(u_eye - v_world);
+    if (v_mat >= 0.95) {
+        float facing = 0.78 + 0.42 * max(dot(n, view_dir), 0.0);
+        frag_color = vec4(base * (v_mat * 1.45 * facing), 1.0);
+        return;
+    }
     vec3 key_dir = normalize(vec3(-0.42, 0.78, 0.46));
     vec3 rim_dir = normalize(vec3(0.55, 0.25, -0.78));
     float key = max(dot(n, key_dir), 0.0);
     float rim = max(dot(n, rim_dir), 0.0);
     float hemi = 0.5 + 0.5 * n.y;
-    vec3 half_vec = normalize(key_dir + view_dir);
-    float spec = pow(max(dot(n, half_vec), 0.0), 28.0) * 0.22;
-    float shade = 0.36 + 0.34 * hemi + 0.46 * key + 0.16 * rim;
+    vec3 half_key = normalize(key_dir + view_dir);
+    vec3 half_rim = normalize(rim_dir + view_dir);
+    float fresnel = pow(clamp(1.0 - max(dot(n, view_dir), 0.0), 0.0, 1.0), 4.0);
+    float ndh = max(dot(n, half_key), 0.0);
+    float ndh_rim = max(dot(n, half_rim), 0.0);
+
+    vec3 spec_col;
+    float shade;
+    if (v_mat > 0.50) {
+        // Coated optical glass lens & dark front bezel
+        shade = 0.26 + 0.28 * hemi + 0.36 * key + 0.14 * rim;
+        float glass_spec = pow(ndh, 110.0) * 0.85 + pow(ndh_rim, 72.0) * 0.45;
+        vec3 env_tint = vec3(0.16, 0.23, 0.35);
+        spec_col = env_tint * (fresnel * 0.55) + vec3(glass_spec);
+    } else if (v_mat > 0.30) {
+        // Brushed machined aluminum / truss / clamps / reflectors
+        shade = 0.34 + 0.34 * hemi + 0.48 * key + 0.20 * rim;
+        float metal_hi = pow(ndh, 58.0) * 0.62 + pow(ndh, 14.0) * 0.20 + pow(ndh_rim, 40.0) * 0.24;
+        spec_col = (0.35 + 0.65 * base) * metal_hi + vec3(0.12) * fresnel;
+    } else if (v_mat > 0.10) {
+        // Satin anodized fixture housing
+        shade = 0.36 + 0.34 * hemi + 0.46 * key + 0.18 * rim;
+        float sat = pow(ndh, 36.0) * 0.32 + pow(ndh_rim, 28.0) * 0.14;
+        spec_col = mix(vec3(0.75), base, 0.35) * sat + vec3(0.05) * fresnel;
+    } else {
+        // Matte stage deck & scenery
+        shade = 0.36 + 0.34 * hemi + 0.44 * key + 0.14 * rim;
+        spec_col = vec3(pow(ndh, 20.0) * 0.10);
+    }
+
     float dist = length(u_eye - v_world);
     float fog = exp(-dist / max(120.0, u_far * 0.55));
-    vec3 col = base * shade + vec3(spec) * (0.4 + 0.6 * base);
+    vec3 col = base * shade + spec_col;
     col = mix(vec3(0.008, 0.010, 0.018), col, fog);
     frag_color = vec4(col, 1.0);
 }
@@ -908,16 +980,33 @@ void main() {
 const BEAM_FRAG: &str = r#"#version 330 core
 out vec4 frag_color;
 uniform vec3 u_eye, u_fwd, u_right, u_up;
-uniform float u_aspect, u_tan_half, u_near, u_far;
+uniform float u_aspect, u_tan_half, u_near, u_far, u_time;
 uniform vec2 u_vp_size;
 uniform sampler2D u_depth;
 uniform sampler2D u_gobo;
 
-uniform vec3 u_axis, u_offset, u_u_axis, u_v_axis;
+uniform vec3 u_origin, u_axis, u_offset, u_u_axis, u_v_axis;
 uniform float u_z0, u_r0, u_c, u_len, u_bnear, u_slope;
 uniform vec3 u_color;
 uniform float u_gain, u_frost;
 uniform int u_core, u_has_gobo;
+
+float hash31(vec3 p) {
+    p = fract(p * 0.1031);
+    p += dot(p, p.yzx + 33.33);
+    return fract((p.x + p.y) * p.z);
+}
+
+float haze_noise(vec3 p) {
+    vec3 i = floor(p);
+    vec3 f = fract(p);
+    f = f * f * (3.0 - 2.0 * f);
+    float n00 = mix(hash31(i), hash31(i + vec3(1.0, 0.0, 0.0)), f.x);
+    float n10 = mix(hash31(i + vec3(0.0, 1.0, 0.0)), hash31(i + vec3(1.0, 1.0, 0.0)), f.x);
+    float n01 = mix(hash31(i + vec3(0.0, 0.0, 1.0)), hash31(i + vec3(1.0, 0.0, 1.0)), f.x);
+    float n11 = mix(hash31(i + vec3(0.0, 1.0, 1.0)), hash31(i + vec3(1.0, 1.0, 1.0)), f.x);
+    return mix(mix(n00, n10, f.y), mix(n01, n11, f.y), f.z);
+}
 
 float scene_depth(vec2 uv) {
     float d = texture(u_depth, uv).r;
@@ -1028,8 +1117,12 @@ void main() {
         light = (sharp * radial + (1.0 - sharp) * radial * radial * 0.65) * fall;
     }
 
-    float energy = u_gain * path * light;
-    float wb = u_gain * path * core_white;
+    vec3 haze_pos = u_origin + u_axis * z_mid + u_offset + transverse * mid;
+    float smoke = 0.84 + 0.28 * haze_noise(haze_pos * 0.36 + vec3(u_time * 0.14, -u_time * 0.18, u_time * 0.08));
+    float near_scatter = 1.0 + 0.30 * exp(-max(z_mid, 0.0) * 1.15);
+    float air = smoke * near_scatter;
+    float energy = u_gain * path * light * air;
+    float wb = u_gain * path * core_white * air;
     if (energy + wb <= 0.0001) discard;
     frag_color = vec4(u_color * energy + vec3(wb), 1.0);
 }
@@ -1043,8 +1136,8 @@ uniform vec2 u_vp_size;
 uniform sampler2D u_depth;
 uniform sampler2D u_gobo;
 
-uniform vec3 u_origin, u_axis, u_bright, u_bfront, u_pool_center, u_pool_normal, u_inv_u, u_inv_w;
-uniform float u_bnear, u_slope, u_sin, u_cos, u_frost, u_energy;
+uniform vec3 u_origin, u_axis, u_bright, u_bfront;
+uniform float u_len, u_hit_len, u_bnear, u_slope, u_sin, u_cos, u_frost, u_energy;
 uniform vec3 u_color;
 uniform int u_has_gobo;
 
@@ -1066,28 +1159,35 @@ void main() {
     vec2 ndc = uv * 2.0 - 1.0;
     vec3 ray = u_fwd + u_right * (ndc.x * u_aspect * u_tan_half) + u_up * (ndc.y * u_tan_half);
     float t = scene_depth(uv);
-    if (t >= u_far * 0.99) discard;
     vec3 world = u_eye + ray * t;
-    vec3 delta = world - u_pool_center;
-    if (abs(dot(delta, u_pool_normal)) > 0.045) discard;
+    vec3 dx_w = dFdx(world);
+    vec3 dy_w = dFdy(world);
+    if (t >= u_far * 0.99) discard;
 
-    float a, c;
-    if (u_has_gobo != 0) {
-        vec3 offset = world - u_origin;
-        float z = dot(offset, u_axis);
-        if (z < 0.0 || z > 30.0) discard;
-        float sc = 0.5 / max(u_bnear + u_slope * z, 1e-4);
-        float u = dot(offset, u_bright);
-        float v = dot(offset, u_bfront);
-        a = (u * u_cos - v * u_sin) * sc;
-        c = (v * u_cos + u * u_sin) * sc;
-    } else {
-        a = dot(delta, u_inv_u);
-        c = dot(delta, u_inv_w);
-    }
+    vec3 offset = world - u_origin;
+    float z = dot(offset, u_axis);
+    if (z <= 0.14 || z > u_len) discard;
+
+    float sc = 0.5 / max(u_bnear + u_slope * z, 1e-4);
+    float u = dot(offset, u_bright);
+    float v = dot(offset, u_bfront);
+    float a = (u * u_cos - v * u_sin) * sc;
+    float c = (v * u_cos + u * u_sin) * sc;
 
     float r2 = 4.0 * (a * a + c * c);
     if (r2 > 1.0) discard;
+
+    float jump = max(length(dx_w), length(dy_w));
+    vec3 cross_n = cross(dx_w, dy_w);
+    float len_n = length(cross_n);
+    float ndotl = 0.42;
+    if (jump < 0.55 && len_n > 1e-6) {
+        vec3 surf_n = cross_n / len_n;
+        if (dot(surf_n, ray) > 0.0) surf_n = -surf_n;
+        ndotl = max(dot(surf_n, -u_axis), 0.0);
+    }
+    if (ndotl <= 0.01) discard;
+
     float w_wash = pow(max(1.0 - r2, 0.0), 3.0) * 0.55;
     float sharp;
     if (u_has_gobo != 0) {
@@ -1106,8 +1206,11 @@ void main() {
     }
     float pattern = (1.0 - u_frost) * (1.0 - u_frost);
     float level = sharp * pattern + w_wash * (1.0 - pattern);
-    if (level <= 0.0002) discard;
-    frag_color = vec4(u_color * (level * u_energy), 1.0);
+    float hit_fade = 1.0 - smoothstep(u_hit_len + 0.15, u_len, z);
+    float dist_att = 1.28 / (1.0 + 0.0038 * z * z);
+    float final_e = level * u_energy * ndotl * dist_att * hit_fade;
+    if (final_e <= 0.0002) discard;
+    frag_color = vec4(u_color * final_e, 1.0);
 }
 "#;
 
@@ -1221,6 +1324,22 @@ void main() {
         return;
     }
 
+    if (kind == 3) {
+        // Physical optical lens glare + star diffraction
+        float r2 = dot(v_uv, v_uv);
+        if (r2 >= 1.0) discard;
+        float r = sqrt(r2);
+        float core = exp(-r2 * 22.0) * 2.2;
+        float corona = pow(max(1.0 - r, 0.0), 2.5) * 0.48;
+        float spike_h = pow(max(1.0 - abs(v_uv.y) * 11.0, 0.0), 3.0) * pow(max(1.0 - r, 0.0), 1.6);
+        float spike_v = pow(max(1.0 - abs(v_uv.x) * 11.0, 0.0), 3.0) * pow(max(1.0 - r, 0.0), 1.6);
+        float spikes = (spike_h + spike_v) * 0.42;
+        vec3 white_core = mix(v_color.rgb, vec3(1.0), 0.72);
+        vec3 col = white_core * (core + spikes * 0.55) + v_color.rgb * (corona + spikes * 0.45);
+        frag_color = vec4(col * v_color.a, 1.0);
+        return;
+    }
+
     float r2 = dot(v_uv, v_uv);
     if (r2 >= 1.0) discard;
     float fall = 1.0 - r2;
@@ -1234,32 +1353,53 @@ void main() {
 }
 "#;
 
-const RESOLVE_FRAG: &str = r#"#version 330 core
+const BLUR_FRAG: &str = r#"#version 330 core
 in vec2 v_uv;
-uniform sampler2D u_hdr;
-uniform vec2 u_texel;
+uniform sampler2D u_tex;
+uniform vec2 u_dir;
+uniform int u_extract;
 out vec4 frag_color;
 
-vec3 bloom_tap(vec2 uv) {
-    vec3 c = texture(u_hdr, uv).rgb;
-    float peak = max(c.r, max(c.g, c.b));
-    return c * max(peak - 0.85, 0.0) / max(peak, 1e-4);
+vec3 fetch_hdr(vec2 uv) {
+    vec3 c = texture(u_tex, clamp(uv, vec2(0.001), vec2(0.999))).rgb;
+    if (u_extract != 0) {
+        float peak = max(c.r, max(c.g, c.b));
+        float soft = smoothstep(0.62, 1.35, peak);
+        float keep = max(peak - 0.72, 0.0) / max(peak, 1e-4);
+        return c * max(keep, soft * 0.35);
+    }
+    return c;
 }
 
 void main() {
+    const float w0 = 0.227027;
+    const float w1 = 0.1945946;
+    const float w2 = 0.1216216;
+    const float w3 = 0.054054;
+    const float w4 = 0.016216;
+    vec2 step1 = u_dir * 1.4;
+    vec2 step2 = u_dir * 2.8;
+    vec2 step3 = u_dir * 4.4;
+    vec2 step4 = u_dir * 6.2;
+    vec3 acc = fetch_hdr(v_uv) * w0
+        + (fetch_hdr(v_uv + step1) + fetch_hdr(v_uv - step1)) * w1
+        + (fetch_hdr(v_uv + step2) + fetch_hdr(v_uv - step2)) * w2
+        + (fetch_hdr(v_uv + step3) + fetch_hdr(v_uv - step3)) * w3
+        + (fetch_hdr(v_uv + step4) + fetch_hdr(v_uv - step4)) * w4;
+    frag_color = vec4(acc, 1.0);
+}
+"#;
+
+const RESOLVE_FRAG: &str = r#"#version 330 core
+in vec2 v_uv;
+uniform sampler2D u_hdr;
+uniform sampler2D u_bloom;
+out vec4 frag_color;
+
+void main() {
     vec3 x = texture(u_hdr, v_uv).rgb;
-    vec2 d = u_texel * 3.5;
-    vec3 bloom = (
-        bloom_tap(v_uv + vec2(d.x, 0.0)) +
-        bloom_tap(v_uv - vec2(d.x, 0.0)) +
-        bloom_tap(v_uv + vec2(0.0, d.y)) +
-        bloom_tap(v_uv - vec2(0.0, d.y)) +
-        bloom_tap(v_uv + vec2(d.x, d.y)) +
-        bloom_tap(v_uv + vec2(-d.x, d.y)) +
-        bloom_tap(v_uv + vec2(d.x, -d.y)) +
-        bloom_tap(v_uv - vec2(d.x, d.y))
-    ) * 0.045;
-    x += bloom;
+    vec3 bloom = texture(u_bloom, v_uv).rgb;
+    x += bloom * 0.38;
     vec3 mapped = min((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14), vec3(1.0));
     vec3 lo = 12.92 * mapped;
     vec3 hi = 1.055 * pow(max(mapped, vec3(0.0)), vec3(1.0 / 2.4)) - 0.055;

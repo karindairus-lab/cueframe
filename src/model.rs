@@ -149,8 +149,10 @@ pub struct Cue{pub scene:u32,pub name:String,pub at:f32,pub fade:f32,pub hold:f3
 fn timed()->bool{true}
 #[derive(Clone,Copy,Debug,Default,PartialEq,Serialize,Deserialize)]
 pub enum CueAction{#[default] Look,Blackout{all:bool},Strobe{duration:f32,rate:f32,mode:usize,white:bool}}
-#[derive(Clone,Default,Serialize,Deserialize,PartialEq,Debug)]
-pub struct Group{pub name:String,pub fixtures:Vec<u32>}
+fn is_full_level(v:&f32)->bool{(*v-1.).abs()<1e-6}
+#[derive(Clone,Serialize,Deserialize,PartialEq,Debug)]
+pub struct Group{pub name:String,pub fixtures:Vec<u32>,#[serde(default="full_level",skip_serializing_if="is_full_level")]pub level:f32}
+impl Default for Group{fn default()->Self{Self{name:String::new(),fixtures:Vec::new(),level:1.}}}
 #[derive(Clone,Serialize,Deserialize,PartialEq,Debug)]
 #[serde(default)]
 pub struct Pixels{pub cols:usize,pub rows:usize,pub mode:usize,pub colors:[[u8;3];2],pub speed:f32,pub scale:f32,pub mirrored:bool,pub image:Vec<[u8;3]>,pub image_w:usize,pub image_h:usize}
@@ -235,6 +237,12 @@ impl Show{
     }
     pub fn remove_fixtures(&mut self,ids:&BTreeSet<u32>){self.fixtures.retain(|f|!ids.contains(&f.id));self.programmer.retain(|i,_|!ids.contains(i));for s in &mut self.scenes{s.looks.retain(|i,_|!ids.contains(i));for step in &mut s.chase.steps{step.looks.retain(|id,_|!ids.contains(id));}}for pr in &mut self.presets{pr.looks.retain(|i,_|!ids.contains(i));}for g in &mut self.groups{g.fixtures.retain(|i|!ids.contains(i))}}
     pub fn resolved(&self,active:&[u32],time:f32,beat:f32,starts:&BTreeMap<u32,(f32,f32)>)->Looks{
+        self.resolved_with(active,time,beat,starts,true)
+    }
+    pub fn resolved_scenes_only(&self,active:&[u32],time:f32,beat:f32,starts:&BTreeMap<u32,(f32,f32)>)->Looks{
+        self.resolved_with(active,time,beat,starts,false)
+    }
+    fn resolved_with(&self,active:&[u32],time:f32,beat:f32,starts:&BTreeMap<u32,(f32,f32)>,include_programmer:bool)->Looks{
         let mut states:Looks=self.fixtures.iter().map(|f|(f.id,f.home)).collect();
         let mut touched=BTreeSet::new();
         for sid in active{if let Some(s)=self.scene(*sid){
@@ -259,8 +267,10 @@ impl Show{
                 }
             }
         }}
-        for (&id,&p) in &self.programmer{
-            states.insert(id,self.resolve_presets(id,p));
+        if include_programmer{
+            for (&id,&p) in &self.programmer{
+                states.insert(id,self.resolve_presets(id,p));
+            }
         }
         states
     }
@@ -269,7 +279,7 @@ impl Show{
         let beam=crate::optics::templates().into_iter().map(|(_,p)|p).find(|p|p.name.starts_with("Moving beam 7R")).expect("beam model");
         s.profiles.push(beam);let beam=s.profiles.len()-1;
         for (profile,name,u,a,n) in [(0,"Moving wash",1,1,6),(1,"Front wash",1,101,8),(2,"Backlight",2,1,6),(beam,"Beam",2,101,4)]{
-            let ids=s.patch(profile,name,u,a,n,false).unwrap();s.groups.push(Group{name:name.into(),fixtures:ids});
+            let ids=s.patch(profile,name,u,a,n,false).unwrap();s.groups.push(Group{name:name.into(),fixtures:ids,..Default::default()});
         }
         let cyan=[72,230,238];let orchid=[193,90,254];
         for (i,f) in s.fixtures.iter_mut().enumerate(){

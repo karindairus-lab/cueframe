@@ -40,6 +40,7 @@ fn patch_seq(
     s.groups.push(Group {
         name: group_name.into(),
         fixtures: ids.clone(),
+        ..Default::default()
     });
     ids
 }
@@ -233,6 +234,7 @@ impl Show {
         s.groups.push(Group {
             name: "All 200 Beams".into(),
             fixtures: all_beams.clone(),
+            ..Default::default()
         });
 
         // --- Universes 8..=12: 96 Supporting Fixtures across Stage, Wings, B-Stage & Delay Towers ---

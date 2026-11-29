@@ -96,24 +96,31 @@ pub fn position_pad(ui: &mut Ui, pan: f32, tilt: f32, pan_range: f32, tilt_range
     out.mode = eff_mode;
     let mods = ui.input(|i| i.modifiers);
 
-    // Compact multi-fixture transform & axis-lock bar.
-    ui.horizontal_wrapped(|ui| {
-        ui.spacing_mut().item_spacing = vec2(3., 3.);
-        if multi {
-            for (m, label, tip) in [
+    // Compact multi-fixture transform & axis-lock bar (Apple HIG segmented controls).
+    if multi {
+        crate::ui_kit::segmented(
+            ui,
+            "pt_mode",
+            &mut mode,
+            &[
                 (PositionMode::Relative, "Rel", "Shift all selected keeping their spread"),
                 (PositionMode::Mirror, "Sym", "Mirror pan symmetrically left/right"),
                 (PositionMode::Fan, "Fan", "Spread fixtures out or in across selection"),
                 (PositionMode::Absolute, "Abs", "Move all selected fixtures to the same target"),
-            ] {
-                if pill(ui, label, mode == m).on_hover_text(tip).clicked() { mode = m; }
-            }
-            ui.separator();
-        }
-        for (l, label, tip) in [(0u8, "XY", "Free 2D movement"), (1u8, "Pan", "Lock Tilt (Pan only)"), (2u8, "Tilt", "Lock Pan (Tilt only)")] {
-            if pill(ui, label, lock == l).on_hover_text(tip).clicked() { lock = l; }
-        }
-    });
+            ],
+        );
+        ui.add_space(3.);
+    }
+    crate::ui_kit::segmented(
+        ui,
+        "pt_lock",
+        &mut lock,
+        &[
+            (0u8, "XY", "Free 2D movement"),
+            (1u8, "Pan", "Lock Tilt (Pan only)"),
+            (2u8, "Tilt", "Lock Pan (Tilt only)"),
+        ],
+    );
     out.mode = if multi { mode } else { PositionMode::Absolute };
     ui.add_space(3.);
 
@@ -317,22 +324,23 @@ pub fn position_pad(ui: &mut Ui, pan: f32, tilt: f32, pan_range: f32, tilt_range
     // Nudge buttons, wheel step, and multi-fixture Align/Flip helpers.
     ui.add_space(3.);
     ui.horizontal_wrapped(|ui| {
-        ui.spacing_mut().item_spacing.x = 3.;
+        ui.spacing_mut().item_spacing = vec2(3., 4.);
         let k = step * modifier_scale(mods);
+        let cr = CornerRadius::same(crate::ui_kit::HIG_RADIUS as u8);
         for (label, dp, dt, tip) in [("◀", -1., 0., "Pan left"), ("▶", 1., 0., "Pan right"), ("▼", 0., -1., "Tilt down"), ("▲", 0., 1., "Tilt up")] {
-            if ui.add(Button::new(label).min_size(vec2(26., 22.))).on_hover_text(format!("{tip} {:.2}°  (Option = fine, Command = coarse)", k)).clicked() {
+            if ui.add(Button::new(label).corner_radius(cr).min_size(vec2(26., 24.))).on_hover_text(format!("{tip} {:.2}°  (Option = fine, Command = coarse)", k)).clicked() {
                 do_nudge_dp += dp * k; do_nudge_dt += dt * k;
             }
         }
-        ui.add_space(4.);
-        ComboBox::from_id_salt("pt_step").width(62.).selected_text(format!("{}°", step)).show_ui(ui, |ui| {
+        ui.add_space(2.);
+        ComboBox::from_id_salt("pt_step").width(60.).selected_text(format!("{}°", step)).show_ui(ui, |ui| {
             for s in STEPS { ui.selectable_value(&mut step, s, format!("{s}° per step")); }
         }).response.on_hover_text("How far one wheel notch or arrow press moves");
-        if ui.button("Centre").on_hover_text("Pan 0°, tilt 0°").clicked() { do_center = true; }
+        if crate::ui_kit::button(ui, "Centre", crate::ui_kit::Prominence::Secondary).on_hover_text("Pan 0°, tilt 0°").clicked() { do_center = true; }
         if multi {
-            if ui.small_button("Align P").on_hover_text("Match Pan across all selected without changing Tilt").clicked() { do_align_p = true; }
-            if ui.small_button("Align T").on_hover_text("Match Tilt across all selected without changing Pan").clicked() { do_align_t = true; }
-            if ui.small_button("Flip").on_hover_text("Flip head 180° to opposite pan/tilt wrap").clicked() { do_flip = true; }
+            if crate::ui_kit::button(ui, "Align P", crate::ui_kit::Prominence::Secondary).on_hover_text("Match Pan across all selected without changing Tilt").clicked() { do_align_p = true; }
+            if crate::ui_kit::button(ui, "Align T", crate::ui_kit::Prominence::Secondary).on_hover_text("Match Tilt across all selected without changing Pan").clicked() { do_align_t = true; }
+            if crate::ui_kit::button(ui, "Flip", crate::ui_kit::Prominence::Secondary).on_hover_text("Flip head 180° to opposite pan/tilt wrap").clicked() { do_flip = true; }
         }
     });
     out.d_pan += do_nudge_dp;

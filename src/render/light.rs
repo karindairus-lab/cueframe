@@ -500,7 +500,6 @@ pub struct GpuBeam {
     pub axis: V,
     pub right: V,
     pub front: V,
-    pub end: V,
     pub len: f32,
     pub near: f32,
     pub slope: f32,
@@ -511,13 +510,10 @@ pub struct GpuBeam {
     pub gobo_id: Option<usize>,
     pub custom: Option<std::sync::Arc<optics::GoboImage>>,
     pub angle: f32,
-    pub has_hit: bool,
-    pub pool_normal: V,
     pub pool_energy: f32,
-    pub pool_quad: [V; 4],
-    pub inv_u: V,
-    pub inv_w: V,
     pub box_corners: [V; 8],
+    pub pool_corners: [V; 8],
+    pub pool_len: f32,
 }
 
 #[derive(Clone, Copy)]
@@ -564,34 +560,23 @@ pub(super) fn prepare_gpu_beams(r: &Surface, rays: &[Beam], stage: &Stage) -> Ve
         let far_sq = square(end, b.right * far_radius, front * far_radius);
         let box_corners = [near_sq[0], near_sq[1], near_sq[2], near_sq[3], far_sq[0], far_sq[1], far_sq[2], far_sq[3]];
 
-        let mut has_hit = false;
-        let mut pool_normal = V::default();
-        let mut pool_energy = 0.0;
-        let mut pool_quad = [V::default(); 4];
-        let mut inv_u = V::default();
-        let mut inv_w = V::default();
+        let pool_energy = intensity * b.pool_gain;
+        let mut pad_z = 0.6_f32;
         if let Some(h) = hit {
-            let span = far_radius * (if b.gobo.is_some() { 2.05 } else if b.core { 1.7 } else { 2.4 })
-                / b.axis.dot(h.normal).abs().max(0.35).sqrt();
-            let gobo_quad = b.gobo.is_some().then(|| b.gobo_quad(end, h.normal, far_radius));
-            let (u, w) = pool_axes(b, h.normal, span);
-            pool_quad = gobo_quad.unwrap_or_else(|| square(end, u * 0.5, w * 0.5));
-            let area = u.cross(w).dot(h.normal);
-            if area.abs() > 1e-7 {
-                has_hit = true;
-                pool_normal = h.normal;
-                inv_u = w.cross(h.normal) * (1. / area);
-                inv_w = h.normal.cross(u) * (1. / area);
-                pool_energy = intensity * b.pool_gain;
-            }
+            let cos_inc = b.axis.dot(h.normal).abs().clamp(0.25, 1.0);
+            let sin_inc = (1.0 - cos_inc * cos_inc).sqrt();
+            pad_z = (far_radius * sin_inc / cos_inc + 0.6).clamp(0.6, 12.0);
         }
-        if haze_gain > 0.0001 || (has_hit && pool_energy > 0.0001) {
+        let pool_len = len + pad_z;
+        let pool_far_r = (b.near + b.slope * pool_len) * 1.15;
+        let pool_far_sq = square(b.origin + b.axis * pool_len, b.right * pool_far_r, front * pool_far_r);
+        let pool_corners = [near_sq[0], near_sq[1], near_sq[2], near_sq[3], pool_far_sq[0], pool_far_sq[1], pool_far_sq[2], pool_far_sq[3]];
+        if haze_gain > 0.0001 || pool_energy > 0.0005 {
             out.push(GpuBeam {
                 origin: b.origin,
                 axis: b.axis,
                 right: b.right,
                 front,
-                end,
                 len,
                 near: b.near,
                 slope: b.slope,
@@ -602,13 +587,10 @@ pub(super) fn prepare_gpu_beams(r: &Surface, rays: &[Beam], stage: &Stage) -> Ve
                 gobo_id: b.gobo,
                 custom: b.custom.clone(),
                 angle: b.angle,
-                has_hit,
-                pool_normal,
                 pool_energy,
-                pool_quad,
-                inv_u,
-                inv_w,
                 box_corners,
+                pool_corners,
+                pool_len,
             });
         }
     }

@@ -91,11 +91,12 @@ pub fn setup(ctx: &Context) {
 
 pub fn panel(c: Color32, m: i8) -> Frame { Frame::new().fill(c).inner_margin(Margin::same(m)) }
 
+#[allow(dead_code)]
 pub fn card<R>(ui: &mut Ui, add_contents: impl FnOnce(&mut Ui) -> R) -> InnerResponse<R> {
     Frame::new()
         .fill(CARD)
         .stroke(Stroke::new(1_f32, EDGE))
-        .corner_radius(RADIUS)
+        .corner_radius(CornerRadius::same(crate::ui_kit::HIG_CARD_RADIUS as u8))
         .inner_margin(Margin::same(11))
         .show(ui, add_contents)
 }
@@ -245,28 +246,12 @@ pub fn rail_item(ui: &mut Ui, label: &str, icon_name: &str, active: bool, compac
 }
 
 pub fn pct(ui: &mut Ui, label: &str, val: &mut f32) -> bool {
-    ui.horizontal(|ui| {
-        ui.label(label);
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            ui.monospace(format!("{}%", (*val * 100.).round() as i32));
-        });
-    });
-    let w = ui.available_width();
-    ui.spacing_mut().slider_width = w;
-    ui.add(egui::Slider::new(val, 0.0..=1.0).show_value(false)).changed()
+    crate::ui_kit::slider(ui, label, val, 0.0..=1.0, &format!("{}%", (*val * 100.).round() as i32))
 }
 
 /// A named full-width slider with its value written on the right, like `pct`.
 pub fn level<N: egui::emath::Numeric>(ui: &mut Ui, label: &str, val: &mut N, range: std::ops::RangeInclusive<N>, shown: String) -> bool {
-    ui.horizontal(|ui| {
-        ui.label(label);
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            ui.monospace(shown);
-        });
-    });
-    let w = ui.available_width();
-    ui.spacing_mut().slider_width = w;
-    ui.add(egui::Slider::new(val, range).show_value(false)).changed()
+    crate::ui_kit::slider(ui, label, val, range, &shown)
 }
 
 pub fn field(ui: &mut Ui, label: &str, val: &mut f32, range: std::ops::RangeInclusive<f32>, suffix: &str) -> bool {

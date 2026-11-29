@@ -35,7 +35,7 @@ pub fn validate(s:&Show)->Result<()>{
     let mut scene_ids=BTreeSet::new();
     for sc in &s.scenes{if sc.id==0||!ids.insert(sc.id)||sc.page>=s.pages.len()||sc.looks.keys().any(|id|!lamps.contains(id))||sc.fade<0.||!(0.0..=1.).contains(&sc.level)||sc.chase.mode>3||sc.chase.steps.len()>128||!(0.05..=120.).contains(&sc.chase.seconds)||!(0.25..=16.).contains(&sc.chase.beats)||!(0.0..=1.).contains(&sc.chase.crossfade)||sc.chase.steps.iter().any(|st|!(0.5..=4.).contains(&st.length)||st.looks.keys().any(|id|!lamps.contains(id))){return Err("A scene contains invalid references or timing.".into())}scene_ids.insert(sc.id);}
     for pr in &s.presets{if pr.id==0||!ids.insert(pr.id)||pr.looks.keys().any(|id|!lamps.contains(id)){return Err("A preset contains invalid references.".into())}}
-    if s.programmer.keys().any(|id|!lamps.contains(id))||s.groups.iter().flat_map(|g|&g.fixtures).any(|id|!lamps.contains(id))||s.cues.iter().any(|c|(c.action==CueAction::Look&&!scene_ids.contains(&c.scene))||c.track>=s.tracks.len()||c.at<0.||c.fade<0.||c.delay<0.||c.hold<0.){return Err("A cue, group or programmer entry has an invalid reference.".into())}
+    if s.programmer.keys().any(|id|!lamps.contains(id))||s.groups.iter().any(|g|!(0.0..=1.).contains(&g.level)||g.fixtures.iter().any(|id|!lamps.contains(id)))||s.cues.iter().any(|c|(c.action==CueAction::Look&&!scene_ids.contains(&c.scene))||c.track>=s.tracks.len()||c.at<0.||c.fade<0.||c.delay<0.||c.hold<0.){return Err("A cue, group or programmer entry has an invalid reference.".into())}
     if s.next_id<=*ids.last().unwrap_or(&0)||s.next_id==u32::MAX{return Err("Invalid project ID counter.".into())}
     let p=&s.pixels;if p.cols==0||p.rows==0||p.cols>64||p.rows>64||p.image_w.checked_mul(p.image_h)!=Some(p.image.len())||p.image.len()>512*512{return Err("Invalid pixel map.".into())}
     Ok(())
@@ -46,7 +46,9 @@ pub fn csv(s:&Show)->String{let mut out=String::from("Name,Profile,Kind,Universe
 pub fn report(s:&Show)->String{let mut out=format!("{}\nGenerated with Lumora by {}\n\nStage   {} × {} m\nDeck    {} m\nRig     {} m\n\nPATCH\n\n",s.name,env!("CARGO_PKG_AUTHORS"),s.stage.width,s.stage.depth,s.stage.height,s.stage.rig);
     for f in &s.fixtures{out+=&format!("U{} / {:03}    {}    {}\n",f.universe,f.address,f.name,s.profiles[f.profile].name)}
     out+="\nEQUIPMENT\n\n";let mut counts=std::collections::BTreeMap::new();
-    for o in &s.stage.objects{*counts.entry(format!("{}  {:.2} × {:.2} × {:.2} m",o.kind,o.size.x,o.size.y,o.size.z)).or_insert(0)+=1;
+    for o in &s.stage.objects{
+        let label=if o.surface.led_shape!=crate::stage_tools::LedShape::Rectangle{format!("{} ({})",o.kind,o.surface.led_shape.label())}else{o.kind.clone()};
+        *counts.entry(format!("{label}  {:.2} × {:.2} × {:.2} m",o.size.x,o.size.y,o.size.z)).or_insert(0)+=1;
         if let Some(g)=o.surface.led{let [w,h]=g.resolution();*counts.entry(format!("LED cabinet {} mm · P{} · {} ({w} × {h} px)",crate::stage_tools::CABINETS[g.module].0,g.pitch,o.name)).or_insert(0)+=g.cols as i32*g.rows as i32;}}
     for (k,n) in counts{out+=&format!("{n:>3}    {k}\n")}out+="\nCUES\n\n";for (i,c) in s.cues.iter().enumerate(){out+=&format!("{:02}    {}    {}    fade {:.2} s\n",i+1,tc(c.at,s.fps),c.name,c.fade)}out}
 pub fn import_mesh(path:&Path)->Result<Object>{

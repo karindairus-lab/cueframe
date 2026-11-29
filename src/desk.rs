@@ -49,14 +49,16 @@ pub struct Desk{
     pub cue_lanes:std::collections::BTreeMap<usize,u32>,pub burst:Option<(f32,f32,usize,bool)>,pub cue_track:usize,pub only_empty:bool,pub new_track:String,
     pub scene_starts:std::collections::BTreeMap<u32,(f32,f32)>,pub draft_steps:Vec<crate::playback::Step>,
     pub freeze:Option<(bool,f32,Looks)>,pub freeze_pad:bool,pub strobe_pad:bool,pub strobe_rate:f32,pub strobe_mode:usize,pub strobe_white:bool,
+    pub blind:bool,pub prog_fade:f32,pub speed_mult:f32,pub pyro_locked:bool,pub show_dock_tab:usize,
+    prog_fade_from:Looks,prog_fade_elapsed:f32,prog_fade_dur:f32,
     pub fx_quant:BeatQuant,pub fx_beats:f32,pub fx_loop:bool,pub fx_triggers:Vec<FxTrigger>,
     pub library:Option<crate::catalog::Catalog>,pub library_query:String,pub library_modes:Vec<Profile>,pub library_open:bool,pub library_kind:Option<&'static str>,pub library_channels:u32,pub library_pick:Option<usize>,pub library_mode:Option<usize>,
-    pub hall_open:bool,pub hall:[f32;3],pub stage_snap:f32,pub transform_drag:Option<(Pos2, Vec<(u32,V,V)>)>,pub cutaway:bool,
-    pub remote:Option<crate::remote::Remote>,pub midi:crate::midi::Input,pub player:crate::music::Player,pub track_job:Option<std::sync::mpsc::Receiver<Result<crate::music::Track,String>>>,pub music_sections:bool,pub every_bars:usize,pub after_save:Option<Replace>,pub floating_inspector:bool,pub flash_saved:Option<(Vec<u32>,Looks)>,pub show:Show,pub path:Option<PathBuf>,pub dirty:bool,pub screen:Screen,pub last_screen:[Screen;4],pub tab_hold:Option<bool>,pub inspector:usize,pub sel:BTreeSet<u32>,pub object:Option<u32>,
+    pub hall_open:bool,pub hall:[f32;3],pub led_layout_open:bool,pub led_layout_replace:bool,pub stage_snap:f32,pub transform_drag:Option<(Pos2, Vec<(u32,V,V)>)>,pub cutaway:bool,
+    pub remote:Option<crate::remote::Remote>,pub midi:crate::midi::Input,pub player:crate::music::Player,pub track_job:Option<std::sync::mpsc::Receiver<Result<crate::music::Track,String>>>,pub music_sections:bool,pub every_bars:usize,pub after_save:Option<Replace>,pub floating_inspector:bool,pub flash_saved:Option<(Vec<u32>,Looks)>,pub show:Show,pub path:Option<PathBuf>,pub dirty:bool,pub screen:Screen,pub last_screen:[Screen;4],pub tab_hold:Option<bool>,pub inspector:usize,pub prog_tab:usize,pub sel:BTreeSet<u32>,pub object:Option<u32>,
     pub camera:Camera,pub grid:bool,pub beams:bool,pub labels:bool,pub tool:usize,pub big:bool,pub scene_page:usize,pub edit_scene:Option<u32>,
     pub stage_frame:Option<render::Frame>,pub tex:Option<TextureHandle>,stage_cache:render::StageCache,drawn_looks:Looks,
     pub gpu:Option<std::sync::Arc<std::sync::Mutex<render::gpu::GpuStage>>>,pub use_gpu:bool,
-    pub(crate) phases:crate::optics::Phases,pub(crate) spinning:bool,pub quality:usize,stage_key:u64,last_geometry_key:u64,last_static_key:u64,last_stage_time:f32,pub(crate) force_redraw:bool,pub(crate) render_ema_ms:f32,pub(crate) drs_level:usize,pub(crate) drs_hold:u8,geometry_revision:u64,pub scene_time:f32,pub beat:f32,pub time:f32,last_time:f64,
+    pub(crate) phases:crate::optics::Phases,pub(crate) spinning:bool,pub quality:usize,stage_key:u64,last_geometry_key:u64,last_static_key:u64,last_stage_time:f32,pub(crate) force_redraw:bool,pub(crate) render_ema_ms:f32,pub(crate) drs_level:usize,pub(crate) drs_hold:u8,pub(crate) geometry_revision:u64,pub scene_time:f32,pub beat:f32,pub time:f32,last_time:f64,
     pub black:bool,pub strobe:bool,pub playing:bool,pub tc_run:bool,pub playhead:f32,pub cue:Option<usize>,pub auto_follow:bool,
     fade_from:Looks,fade_elapsed:f32,fade_len:f32,fade_delay:f32,fade_pos_len:f32,fade_col_len:f32,last_trigger:f32,pub selected_cue_scene:u32,pub snap:usize,
     pub live:Looks,pub levels:Frames,pub output:Output,pub mon_u:u16,pub mon_page:usize,
@@ -80,7 +82,7 @@ impl Desk{
     pub fn new(show:Show)->Self{
         let mut camera=Camera::default();camera.fit_growth(&Stage::default(),&show.stage);
         let sel=show.fixtures.first().map(|f|BTreeSet::from([f.id])).unwrap_or_default();let sid=show.scenes.first().map(|s|s.id).unwrap_or(0);
-        Self{import_notes:vec![],import_report:false,source_path:None,cue_lanes:Default::default(),burst:None,cue_track:0,only_empty:false,new_track:String::new(),scene_starts:Default::default(),draft_steps:vec![],freeze:None,freeze_pad:false,strobe_pad:false,strobe_rate:8.,strobe_mode:0,strobe_white:false,fx_quant:BeatQuant::Beat,fx_beats:1.,fx_loop:false,fx_triggers:vec![],library:None,library_query:String::new(),library_modes:vec![],library_open:false,library_kind:None,library_channels:0,library_pick:None,library_mode:None,hall_open:false,hall:[20.,25.,4.],stage_snap:0.05,transform_drag:None,cutaway:false,remote:None,midi:Default::default(),player:Default::default(),track_job:None,music_sections:true,every_bars:4,after_save:None,floating_inspector:false,flash_saved:None,show,path:None,dirty:false,screen:Screen::Looks,tab_hold:None,last_screen:[Screen::Stage,Screen::Looks,Screen::Perform,Screen::Output],inspector:0,sel,object:None,camera,grid:true,beams:true,labels:false,tool:0,big:false,scene_page:0,edit_scene:None,stage_frame:None,tex:None,gpu:None,use_gpu:true,stage_key:0,last_geometry_key:0,last_static_key:0,last_stage_time:-1.,force_redraw:true,render_ema_ms:8.,drs_level:0,drs_hold:0,stage_cache:Default::default(),drawn_looks:Looks::new(),phases:Default::default(),spinning:false,quality:2,geometry_revision:0,scene_time:0.,beat:0.,time:0.,last_time:-1.,black:false,strobe:false,playing:false,tc_run:false,playhead:0.,cue:None,auto_follow:true,fade_from:Looks::new(),fade_elapsed:0.,fade_len:0.,fade_delay:0.,fade_pos_len:0.,fade_col_len:0.,last_trigger:0.,selected_cue_scene:sid,snap:0,live:Looks::new(),levels:Frames::new(),output:Output::default(),mon_u:1,mon_page:0,parked:Default::default(),park_selected:None,preset_kind:PresetKind::All,preset_name:String::new(),cmd_input:String::new(),cmd_focus:false,artnet_nodes:vec![],artnet_scan:None,usb_ports:vec![],filter:String::new(),patch_profile:0,patch_u:1,patch_a:1,patch_n:1,patch_name:"Wash".into(),floor:false,add_object:0,show_patch:false,show_objects:false,palette_name:"New palette".into(),group_name:"New group".into(),new_page:"New page".into(),new_scene:"New scene".into(),msg:String::new(),msg_error:false,file:None,filename:String::new(),overwrite:false,confirm:None,allow_close:false,undo:VecDeque::new(),redo:vec![],grouped:false,reset_history:false,tap_times:VecDeque::new(),status_time:0.,sidebar:true,help:false,flash_held:None,selected_only:false}
+        Self{import_notes:vec![],import_report:false,source_path:None,cue_lanes:Default::default(),burst:None,cue_track:0,only_empty:false,new_track:String::new(),scene_starts:Default::default(),draft_steps:vec![],freeze:None,freeze_pad:false,strobe_pad:false,strobe_rate:8.,strobe_mode:0,strobe_white:false,blind:false,prog_fade:0.,speed_mult:1.,pyro_locked:false,show_dock_tab:0,prog_fade_from:Looks::new(),prog_fade_elapsed:0.,prog_fade_dur:0.,fx_quant:BeatQuant::Beat,fx_beats:1.,fx_loop:false,fx_triggers:vec![],library:None,library_query:String::new(),library_modes:vec![],library_open:false,library_kind:None,library_channels:0,library_pick:None,library_mode:None,hall_open:false,hall:[20.,25.,4.],led_layout_open:false,led_layout_replace:false,stage_snap:0.05,transform_drag:None,cutaway:false,remote:None,midi:Default::default(),player:Default::default(),track_job:None,music_sections:true,every_bars:4,after_save:None,floating_inspector:false,flash_saved:None,show,path:None,dirty:false,screen:Screen::Looks,tab_hold:None,last_screen:[Screen::Stage,Screen::Looks,Screen::Perform,Screen::Output],inspector:0,prog_tab:0,sel,object:None,camera,grid:true,beams:true,labels:false,tool:0,big:false,scene_page:0,edit_scene:None,stage_frame:None,tex:None,gpu:None,use_gpu:true,stage_key:0,last_geometry_key:0,last_static_key:0,last_stage_time:-1.,force_redraw:true,render_ema_ms:8.,drs_level:0,drs_hold:0,stage_cache:Default::default(),drawn_looks:Looks::new(),phases:Default::default(),spinning:false,quality:2,geometry_revision:0,scene_time:0.,beat:0.,time:0.,last_time:-1.,black:false,strobe:false,playing:false,tc_run:false,playhead:0.,cue:None,auto_follow:true,fade_from:Looks::new(),fade_elapsed:0.,fade_len:0.,fade_delay:0.,fade_pos_len:0.,fade_col_len:0.,last_trigger:0.,selected_cue_scene:sid,snap:0,live:Looks::new(),levels:Frames::new(),output:Output::default(),mon_u:1,mon_page:0,parked:Default::default(),park_selected:None,preset_kind:PresetKind::All,preset_name:String::new(),cmd_input:String::new(),cmd_focus:false,artnet_nodes:vec![],artnet_scan:None,usb_ports:vec![],filter:String::new(),patch_profile:0,patch_u:1,patch_a:1,patch_n:1,patch_name:"Wash".into(),floor:false,add_object:0,show_patch:false,show_objects:false,palette_name:"New palette".into(),group_name:"New group".into(),new_page:"New page".into(),new_scene:"New scene".into(),msg:String::new(),msg_error:false,file:None,filename:String::new(),overwrite:false,confirm:None,allow_close:false,undo:VecDeque::new(),redo:vec![],grouped:false,reset_history:false,tap_times:VecDeque::new(),status_time:0.,sidebar:true,help:false,flash_held:None,selected_only:false}
     }
     pub fn init_gpu(&mut self,gl:std::sync::Arc<eframe::glow::Context>){
         if let Ok(stage)=render::gpu::GpuStage::new(gl){
@@ -113,22 +115,73 @@ impl Desk{
     pub fn base(&self,id:u32)->Program{
         self.show.programmer.get(&id).copied().or_else(||self.show.on_air.iter().rev().filter_map(|s|self.show.scene(*s)?.looks.get(&id)).copied().next()).or_else(||self.show.fixture(id).map(|f|f.home)).unwrap_or_default()
     }
+    pub fn begin_prog_fade(&mut self){
+        if !self.blind && self.prog_fade>0.01 {
+            self.prog_fade_from=self.source_with(true);
+            self.prog_fade_elapsed=0.;
+            self.prog_fade_dur=self.prog_fade;
+        }
+    }
+    pub fn set_blind(&mut self,on:bool){
+        if on==self.blind{return}
+        if on{
+            self.blind=true;
+            self.prog_fade_dur=0.;
+            self.notify("Blind mode active — programmer isolated from live DMX.",false);
+        }else{
+            self.apply_blind();
+        }
+        self.force_redraw=true;
+    }
+    pub fn apply_blind(&mut self){
+        if self.prog_fade>0.01{
+            self.prog_fade_from=self.source_with(false);
+            self.prog_fade_elapsed=0.;
+            self.prog_fade_dur=self.prog_fade;
+        }
+        self.blind=false;
+        self.force_redraw=true;
+        self.notify("Applied blind programmer to live DMX.",false);
+    }
+    pub fn focus_selected(&mut self){
+        let mut lo=v(f32::INFINITY,f32::INFINITY,f32::INFINITY);
+        let mut hi=v(f32::NEG_INFINITY,f32::NEG_INFINITY,f32::NEG_INFINITY);
+        let mut any=false;
+        for f in self.show.fixtures.iter().filter(|f|self.sel.contains(&f.id)){
+            let pad=v(0.6,0.6,0.6);
+            lo=v(lo.x.min(f.pos.x-pad.x),lo.y.min(f.pos.y-pad.y),lo.z.min(f.pos.z-pad.z));
+            hi=v(hi.x.max(f.pos.x+pad.x),hi.y.max(f.pos.y+pad.y),hi.z.max(f.pos.z+pad.z));
+            any=true;
+        }
+        if !any{
+            if let Some(o)=self.object.and_then(|id|self.show.stage.objects.iter().find(|o|o.id==id)){
+                let hs=v(o.size.x.abs(),o.size.y.abs(),o.size.z.abs())*0.5;
+                lo=o.pos-hs;hi=o.pos+hs;any=true;
+            }
+        }
+        if any{self.camera.focus_bounds(lo,hi,&self.show.stage);}else{self.camera.view(0,&self.show.stage);}
+        self.force_redraw=true;
+    }
     pub fn edit_lamps(&mut self,change:impl Fn(&mut Program)){for id in self.sel.clone(){let mut p=self.base(id);change(&mut p);self.show.programmer.insert(id,p);}self.force_redraw=true;}
     pub fn clear_programmer(&mut self){
         if self.sel.iter().any(|id|self.show.programmer.contains_key(id)){
+            self.begin_prog_fade();
             for id in &self.sel{self.show.programmer.remove(id);}
             self.notify("Cleared selected fixtures from programmer.",false);
         }else if !self.show.programmer.is_empty(){
+            self.begin_prog_fade();
             self.show.programmer.clear();
             self.notify("Cleared programmer.",false);
         }
         self.force_redraw=true;
     }
     pub fn home_selected(&mut self){
+        self.begin_prog_fade();
         for id in self.sel.clone(){if let Some(f)=self.show.fixture(id){self.show.programmer.insert(id,f.home);}}
         self.force_redraw=true;
     }
     pub fn locate_selected(&mut self){
+        self.begin_prog_fade();
         for id in self.sel.clone(){if let Some(f)=self.show.fixture(id){
             let p=Program{dim:1.,rgb:[255,255,255],pan:0.,tilt:0.,strobe:0.,..f.home};
             self.show.programmer.insert(id,p);
@@ -187,8 +240,69 @@ impl Desk{
         }
         self.force_redraw=true;
     }
-    pub fn source(&self)->Looks{
-        let mut p=self.show.resolved(&self.show.on_air,self.time,self.beat,&self.scene_starts);
+    /// Apply a built-in geometric position preset (Cross, Criss-Cross, Fan Out, etc.) to selected moving fixtures.
+    pub fn apply_position_preset(&mut self,preset:crate::position_presets::PositionPreset,spread:f32)->usize{
+        let mut ids:Vec<u32>=self.sel.iter().copied().filter(|&id|{
+            self.show.fixture(id).is_some_and(|f|{
+                let ch=&self.show.profiles[f.profile].channels;
+                ch.iter().any(|c|c=="pan"||c=="tilt")
+            })
+        }).collect();
+        ids.sort_by(|&a,&b|{
+            let fa=self.show.fixture(a);
+            let fb=self.show.fixture(b);
+            let ax=fa.map_or(0.,|f|f.pos.x);
+            let bx=fb.map_or(0.,|f|f.pos.x);
+            let az=fa.map_or(0.,|f|f.pos.z);
+            let bz=fb.map_or(0.,|f|f.pos.z);
+            ax.total_cmp(&bx).then(az.total_cmp(&bz)).then(a.cmp(&b))
+        });
+        let count=ids.len();
+        if count==0{
+            self.notify("Select moving fixtures before applying a position preset.",true);
+            return 0;
+        }
+        self.begin_prog_fade();
+        let mut sum_x=0.0_f32;
+        let mut min_x=f32::INFINITY;
+        let mut max_x=f32::NEG_INFINITY;
+        for &id in &ids{
+            if let Some(f)=self.show.fixture(id){
+                sum_x+=f.pos.x;
+                min_x=min_x.min(f.pos.x);
+                max_x=max_x.max(f.pos.x);
+            }
+        }
+        let cx=sum_x/count as f32;
+        let span_x=(max_x-min_x).max(0.0);
+        for (slot,&id) in ids.iter().enumerate(){
+            let Some(f)=self.show.fixture(id).cloned() else{continue};
+            let prof=&self.show.profiles[f.profile];
+            let mut p=self.base(id);
+            let cur=self.show.resolve_presets(id,p);
+            let target=preset.target_for(&f,slot,count,cx,span_x,&self.show.stage,spread);
+            let pan_sign=if f.invert_pan{-1.}else{1.};
+            let tilt_sign=if f.invert_tilt{-1.}else{1.};
+            let (pan,tilt)=aim(f.pos,target,f.rot,prof.pan,prof.tilt,cur.pan*pan_sign,cur.tilt*tilt_sign);
+            p.pan=pan*pan_sign;
+            p.tilt=tilt*tilt_sign;
+            p.preset_pos=None;
+            self.show.programmer.insert(id,p);
+        }
+        self.force_redraw=true;
+        self.notify(format!("Applied {} to {count} fixtures.",preset.label()),false);
+        count
+    }
+    pub fn source(&self)->Looks{self.source_with(true)}
+    pub fn source_with(&self,include_programmer:bool)->Looks{
+        let mut p=if include_programmer{
+            self.show.resolved(&self.show.on_air,self.time,self.beat,&self.scene_starts)
+        }else{
+            let mut base:Looks=self.show.fixtures.iter().map(|f|(f.id,f.home)).collect();
+            let no_prog=self.show.resolved_scenes_only(&self.show.on_air,self.time,self.beat,&self.scene_starts);
+            base.extend(no_prog);
+            base
+        };
         let max_len=self.fade_len.max(self.fade_pos_len).max(self.fade_col_len);
         if max_len>0.||self.fade_delay>0.{
             let dt=self.fade_elapsed-self.fade_delay;
@@ -198,12 +312,16 @@ impl Desk{
                 for (id,l) in &mut p{if let Some(a)=self.fade_from.get(id){*l=a.blend_parts(*l,dim_t,pos_t,col_t);}}
             }
         }
+        if include_programmer && self.prog_fade_dur>0. && self.prog_fade_elapsed<self.prog_fade_dur{
+            let t=crate::playback::smooth((self.prog_fade_elapsed/self.prog_fade_dur).clamp(0.,1.));
+            for (id,l) in &mut p{if let Some(a)=self.prog_fade_from.get(id){*l=a.blend(*l,t);}}
+        }
         // Move-In-Black: pre-position dark fixtures toward the next cue when MIB is enabled.
         if let Some(next_cue)=self.cue.and_then(|i|self.show.cues.get(i+1)){
             if next_cue.mib && next_cue.action==CueAction::Look{
                 if let Some(next_sc)=self.show.scene(next_cue.scene){
                     for (id,l) in &mut p{
-                        if l.dim<=0.005 && !self.show.programmer.contains_key(id){
+                        if l.dim<=0.005 && !(include_programmer && self.show.programmer.contains_key(id)){
                             if let Some(&raw_next)=next_sc.looks.get(id){
                                 let next_l=self.show.resolve_presets(*id,raw_next);
                                 l.pan=next_l.pan;l.tilt=next_l.tilt;l.gobo=next_l.gobo;l.gobo_rot=next_l.gobo_rot;
@@ -236,6 +354,10 @@ impl Desk{
     }
     pub fn release(&mut self){self.freeze=None;self.strobe_pad=false;self.burst=None;self.fx_triggers.clear();self.cue_lanes.clear();self.show.programmer.clear();self.show.on_air.clear();self.fade_len=0.;self.fade_delay=0.;self.fade_pos_len=0.;self.fade_col_len=0.;self.strobe=false;self.flash_held=None;self.flash_saved=None;self.playing=false;self.tc_run=false;self.cue=None}
     pub fn trigger_fx(&mut self,kind:FxKind){
+        if self.pyro_locked && kind!=FxKind::Laser{
+            self.notify("Pyro safety lock is active — unlock Pyro Safe to fire effects.",true);
+            return;
+        }
         if self.fx_loop && self.fx_triggers.iter().any(|t|t.kind==kind&&t.repeat_beats.is_some()){
             self.fx_triggers.retain(|t|!(t.kind==kind&&t.repeat_beats.is_some()));
             self.force_redraw=true;
@@ -303,8 +425,54 @@ impl Desk{
     }
     pub fn go(&mut self,back:bool){let n=self.show.cues.len();if n==0{return}let i=match self.cue{Some(i) if back=>i.saturating_sub(1),Some(i)=>(i+1).min(n-1),None=>0};self.fire_cue(i);}
     pub fn tap(&mut self){if self.tap_times.back().is_some_and(|t|self.time-*t>2.){self.tap_times.clear()}self.tap_times.push_back(self.time);if self.tap_times.len()>6{self.tap_times.pop_front();}if self.tap_times.len()>1{let sec=self.time-self.tap_times[0];if sec>0.15{self.show.bpm=(60.*(self.tap_times.len()-1) as f32/sec).clamp(20.,400.).round();}}}
+    fn finalize_evaluated(&self,out:&mut Looks){
+        let mut counts=[0usize;16];
+        for p in out.values(){if p.fx<16{counts[p.fx]+=1}}
+        let mut slots=[0usize;16];
+        for f in &self.show.fixtures{
+            if let Some(l)=out.get_mut(&f.id){
+                let k=l.fx.min(15);
+                *l=evaluate(*l,slots[k],counts[k],self.beat,&self.show,f);
+                slots[k]+=1;
+                l.dim*=self.show.master;
+            }
+        }
+        for g in &self.show.groups{
+            if g.level<0.9999{
+                let gl=g.level.clamp(0.,1.);
+                for id in &g.fixtures{if let Some(l)=out.get_mut(id){l.dim*=gl;}}
+            }
+        }
+        if !self.fx_triggers.is_empty(){
+            let beat_now=self.beat;
+            let active_fx:Vec<(FxKind,f32)>=self.fx_triggers.iter().filter_map(|t|{
+                eval_fx_trigger(t,beat_now).and_then(|(_,lvl)|(lvl>0.001).then_some((t.kind,lvl)))
+            }).collect();
+            for f in &self.show.fixtures{
+                let Some(pf)=self.show.profiles.get(f.profile) else{continue};
+                if !pf.is_effect(){continue}
+                let lvl=active_fx.iter().filter(|(k,_)|k.matches_profile(&pf.kind)).map(|(_,l)|*l).fold(0f32,f32::max);
+                if lvl>0.001{
+                    if let Some(l)=out.get_mut(&f.id){l.dim=l.dim.max(lvl*self.show.master);}
+                }
+            }
+        }
+        if self.pyro_locked{
+            for f in &self.show.fixtures{
+                if self.show.profiles.get(f.profile).is_some_and(|pf|matches!(pf.kind.as_str(),"Flame machine"|"CO2 jet"|"Spark machine"|"Confetti")){
+                    if let Some(l)=out.get_mut(&f.id){l.dim=0.;}
+                }
+            }
+        }
+    }
+    fn apply_post_fx(&self,out:&mut Looks){
+        let lit:Vec<_>=self.show.fixtures.iter().filter_map(|f|out.get(&f.id).filter(|p|p.dim>0.).map(|_|f.id)).collect();
+        let (_,rate,mode,white)=self.burst.unwrap_or((0.,self.strobe_rate,self.strobe_mode,self.strobe_white));
+        if self.strobe{for (i,id) in lit.iter().enumerate(){if let Some(l)=out.get_mut(id){if !crate::playback::strobe_lit(mode,self.time,rate,i,lit.len()){l.dim=0.;}if white{l.rgb=[255;3];}}}}
+        if self.black{for l in out.values_mut(){l.dim=0.;}}
+    }
     pub fn tick(&mut self,ctx:&Context){
-        let now=ctx.input(|i|i.time);let dt=if self.last_time<0.{0.}else{(now-self.last_time).max(0.) as f32};self.last_time=now;self.time+=dt;self.scene_time+=dt;self.beat+=dt*self.show.bpm/60.;self.fade_elapsed+=dt;
+        let now=ctx.input(|i|i.time);let dt=if self.last_time<0.{0.}else{(now-self.last_time).max(0.) as f32};self.last_time=now;self.time+=dt;self.scene_time+=dt;self.beat+=dt*(self.show.bpm*self.speed_mult.max(0.))/60.;self.fade_elapsed+=dt;self.prog_fade_elapsed+=dt;
         if self.tc_run{let prev=self.playhead;self.playhead+=dt;
             let mut due:Vec<(usize,f32)>=self.show.cues.iter().enumerate().filter(|(_,c)|c.timed&&(c.at>prev||prev==0.)&&c.at<=self.playhead).map(|(i,c)|(i,c.at)).collect();due.sort_by(|a,b|a.1.total_cmp(&b.1));for (i,_) in due{self.fire_cue(i);}
             if !self.show.cues.is_empty()&&self.show.music.is_none()&&self.playhead>=self.show.cues.iter().map(|c|c.at+c.hold.max(c.fade)).fold(0.,f32::max){self.tc_run=false}
@@ -324,24 +492,13 @@ impl Desk{
             if let Some(remote)=&self.remote{let scenes:Vec<_>=self.show.scenes.iter().filter(|s|s.page==self.scene_page).map(|s|(s.id,&s.name,s.color,self.show.on_air.contains(&s.id))).collect();
                 if let Ok(data)=serde_json::to_vec(&serde_json::json!({"name":self.show.name,"black":self.black,"master":self.show.master,"scenes":scenes})){remote.publish(data);}}
         }
-        let mut out=self.source();let mut counts=[0usize;16];for p in out.values(){if p.fx<16{counts[p.fx]+=1}}let mut slots=[0usize;16];
-        for f in &self.show.fixtures{if let Some(l)=out.get_mut(&f.id){let k=l.fx.min(15);*l=evaluate(*l,slots[k],counts[k],self.beat,&self.show,f);slots[k]+=1;
-            l.dim*=self.show.master;}}
         let beat_now=self.beat;
         self.fx_triggers.retain(|t|eval_fx_trigger(t,beat_now).is_some());
-        if !self.fx_triggers.is_empty(){
-            let active_fx:Vec<(FxKind,f32)>=self.fx_triggers.iter().filter_map(|t|{
-                eval_fx_trigger(t,beat_now).and_then(|(_,lvl)|(lvl>0.001).then_some((t.kind,lvl)))
-            }).collect();
-            for f in &self.show.fixtures{
-                let Some(pf)=self.show.profiles.get(f.profile) else{continue};
-                if !pf.is_effect(){continue}
-                let lvl=active_fx.iter().filter(|(k,_)|k.matches_profile(&pf.kind)).map(|(_,l)|*l).fold(0f32,f32::max);
-                if lvl>0.001{
-                    if let Some(l)=out.get_mut(&f.id){l.dim=l.dim.max(lvl*self.show.master);}
-                }
-            }
-        }
+        let mut out=self.source_with(true);
+        self.finalize_evaluated(&mut out);
+        if self.burst.is_some_and(|(until,_,_,_)|self.time>=until){self.burst=None;}
+        self.strobe=self.burst.is_some()||self.strobe_pad||self.screen==Screen::Perform&&ctx.input(|i|i.focused&&i.modifiers.shift&&!i.pointer.any_down())&&!ctx.wants_keyboard_input();
+
         let previous=self.freeze.as_ref().is_some_and(|f|f.0);
         let held=self.freeze_pad||(self.screen==Screen::Perform&&ctx.input(|i|i.focused&&i.key_down(Key::Tab))&&!ctx.wants_keyboard_input());
         if held!=previous{let last=self.freeze.take().map(|f|f.2).unwrap_or_else(||self.live.clone());self.freeze=Some((held,self.time,last));}
@@ -350,12 +507,18 @@ impl Desk{
             for (id,p) in &mut out{let old=frozen.entry(*id).or_insert(*p);*old=old.blend(*p,advance);*p=*old;}
             if !*on && elapsed>=0.5{self.freeze=None;}
         }
-        if self.burst.is_some_and(|(until,_,_,_)|self.time>=until){self.burst=None;}
-        self.strobe=self.burst.is_some()||self.strobe_pad||self.screen==Screen::Perform&&ctx.input(|i|i.focused&&i.modifiers.shift&&!i.pointer.any_down())&&!ctx.wants_keyboard_input();
-        let lit:Vec<_>=self.show.fixtures.iter().filter_map(|f|out.get(&f.id).filter(|p|p.dim>0.).map(|_|f.id)).collect();
-        let (_,rate,mode,white)=self.burst.unwrap_or((0.,self.strobe_rate,self.strobe_mode,self.strobe_white));
-        if self.strobe {for (i,id) in lit.iter().enumerate(){if let Some(l)=out.get_mut(id){if !crate::playback::strobe_lit(mode,self.time,rate,i,lit.len()){l.dim=0.;}if white{l.rgb=[255;3];}}}}
-        if self.black{for l in out.values_mut(){l.dim=0.;}}
+        self.apply_post_fx(&mut out);
+
+        let dmx_source=if self.blind{
+            let mut dmx_out=self.source_with(false);
+            self.finalize_evaluated(&mut dmx_out);
+            if let Some((_,_,frozen))=&self.freeze{
+                for (id,p) in &mut dmx_out{if let Some(fp)=frozen.get(id){*p=*fp;}}
+            }
+            self.apply_post_fx(&mut dmx_out);
+            Some(dmx_out)
+        }else{None};
+
         self.spinning=false;
         self.phases.retain(|id,_|out.contains_key(id));
         for f in &self.show.fixtures {
@@ -368,7 +531,8 @@ impl Desk{
             self.phases.entry(f.id).or_default().advance(o,dt,lit);
             self.spinning |= active && (o.prism && o.prism_spin!=0. || o.gobo.is_some() && (o.gobo_spin!=0. || o.shake || o.gobo==Some(usize::MAX)));
         }
-        self.live=out;self.levels=output::frames(&self.show,&self.live,self.beat);
+        self.live=out;
+        self.levels=output::frames(&self.show,dmx_source.as_ref().unwrap_or(&self.live),self.beat);
         for (&(u,ch),&val) in &self.parked{if ch<512{let frame=self.levels.entry(u).or_insert([0;512]);frame[ch]=val;}}
         if let Err(e)=self.output.tick(&self.levels){self.output.stop();self.notify(format!("Output stopped. {e}"),true);}
     }
@@ -398,6 +562,7 @@ impl Desk{
     pub fn apply_preset(&mut self,preset_id:u32){
         let Some(pr)=self.show.preset(preset_id).cloned() else{return};
         if self.sel.is_empty(){self.notify("Select fixtures before applying a preset.",true);return}
+        self.begin_prog_fade();
         for id in self.sel.clone(){
             let Some(val)=pr.looks.get(&id).or(pr.universal.as_ref()).copied() else{continue};
             let mut p=self.base(id);
@@ -480,6 +645,29 @@ impl Desk{
                 self.black=match lc.get(1).map(String::as_str){Some("on")=>true,Some("off")=>false,_=>!self.black};
                 return Ok(format!("Blackout {}.",if self.black{"on"}else{"off"}));
             }
+            "blind"=>{
+                match lc.get(1).map(String::as_str){
+                    Some("on")=>self.set_blind(true),
+                    Some("off")=>self.set_blind(false),
+                    Some("apply")=>self.apply_blind(),
+                    _=>self.set_blind(!self.blind),
+                }
+                return Ok(if self.blind{"Blind mode on.".into()}else{"Blind mode off (live).".into()});
+            }
+            "pt"|"progtime"=>{
+                let s:f32=lc.get(1).and_then(|v|v.strip_suffix('s').unwrap_or(v).parse().ok()).ok_or("Specify programmer fade seconds (0–10).")?;
+                self.prog_fade=s.clamp(0.,10.);
+                return Ok(format!("Programmer fade time {:.1} s.",self.prog_fade));
+            }
+            "speed"=>{
+                let m:f32=lc.get(1).and_then(|v|v.strip_suffix('x').unwrap_or(v).parse().ok()).ok_or("Specify FX speed multiplier (0.25–4).")?;
+                self.speed_mult=m.clamp(0.,4.);
+                return Ok(format!("Speed master {:.2}×.",self.speed_mult));
+            }
+            "pyro"=>{
+                self.pyro_locked=match lc.get(1).map(String::as_str){Some("lock"|"safe")=>true,Some("unlock"|"arm")=>false,_=>!self.pyro_locked};
+                return Ok(if self.pyro_locked{"Pyro safety lock enabled.".into()}else{"Pyro armed.".into()});
+            }
             "go"=>{self.go(false);return Ok("Go.".into())}
             "back"|"go-"=>{self.go(true);return Ok("Back.".into())}
             "home"=>{self.home_selected();return Ok("Home applied.".into())}
@@ -503,6 +691,14 @@ impl Desk{
                     self.show.presets.iter().find(|p|p.name.eq_ignore_ascii_case(&q)||p.name.to_ascii_lowercase().contains(&ql)).map(|p|p.id)
                 }.ok_or("Preset not found.")?;
                 self.apply_preset(pid);return Ok(format!("Applied preset {q}."));
+            }
+            "pos"|"position"=>{
+                let q=tokens.get(1..).unwrap_or(&[]).join(" ");
+                let pr=crate::position_presets::PositionPreset::from_name(&q)
+                    .ok_or_else(||if q.is_empty(){"Specify a position preset (cross, crisscross, fanout, v, a…).".into()}else{format!("Unknown position preset '{q}'.")})?;
+                let n=self.apply_position_preset(pr,1.0);
+                if n==0{return Err("Select moving fixtures first.".into())}
+                return Ok(format!("Applied {} to {n} fixture(s).",pr.label()));
             }
             "color"|"col"=>{
                 let name=lc.get(1).ok_or("Specify a color name.")?;
@@ -581,7 +777,7 @@ impl Desk{
         let fade_end=self.fade_delay+self.fade_len.max(self.fade_pos_len).max(self.fade_col_len);
         self.playing||self.tc_run||self.strobe||self.spinning||self.animated_screen()||self.active_effects()
             ||!self.fx_triggers.is_empty()
-            ||self.fade_elapsed<fade_end||self.live.values().any(|l|l.fx>0||l.tilt_saw.is_some()||l.strobe>0.01)
+            ||self.fade_elapsed<fade_end||self.prog_fade_elapsed<self.prog_fade_dur||self.live.values().any(|l|l.fx>0||l.tilt_saw.is_some()||l.strobe>0.01)
             ||self.freeze.is_some()||self.show.on_air.iter().filter_map(|id|self.show.scene(*id)).any(|s|s.chase.steps.len()>1)
     }
     pub fn preview_fps(&self)->u32 {[24,30,40,60][self.quality]}
@@ -678,7 +874,8 @@ impl Desk{
         if ctx.wants_keyboard_input()||self.file.is_some()||self.confirm.is_some(){return}
         let keys=ctx.input(|i|i.events.clone());
         for e in keys{if let Event::Key{key,pressed,repeat:false,modifiers,..}=e{
-            if modifiers.command{if pressed{match key{Key::S=>if modifiers.shift{self.ask_file(FileAction::Save)}else{self.save_current()},Key::O=>self.replace(Replace::Open,ctx,false),Key::N=>self.replace(Replace::Empty,ctx,false),Key::Z=>self.undo(modifiers.shift),Key::Y=>self.undo(true),Key::Num1=>self.go_mode(Mode::Build),Key::Num2=>self.go_mode(Mode::Program),Key::Num3=>self.go_mode(Mode::Show),Key::Comma=>self.go_mode(Mode::Setup),_=>{}}}continue}
+            if modifiers.command{if pressed{match key{Key::S=>if modifiers.shift{self.ask_file(FileAction::Save)}else{self.save_current()},Key::O=>self.replace(Replace::Open,ctx,false),Key::N=>self.replace(Replace::Empty,ctx,false),Key::Z=>self.undo(modifiers.shift),Key::Y=>self.undo(true),Key::B=>if modifiers.shift{self.apply_blind()}else{self.set_blind(!self.blind)},Key::Num1=>self.go_mode(Mode::Build),Key::Num2=>self.go_mode(Mode::Program),Key::Num3=>self.go_mode(Mode::Show),Key::Comma=>self.go_mode(Mode::Setup),_=>{}}}continue}
+            if pressed&&key==Key::F&&modifiers.shift&&!modifiers.command&&self.screen.has_stage(){self.focus_selected();continue}
             if pressed&&key==Key::Slash&&!modifiers.any(){self.cmd_focus=true;continue}
             if pressed&&key==Key::Escape{if self.big{self.big=false}else{self.release()}continue}
             if key==Key::Space{if pressed{self.black=!self.black}continue}
@@ -707,7 +904,7 @@ impl Desk{
         if let Some(old)=before{self.camera.fit_growth(&old.stage,&self.show.stage);if old.stage!=self.show.stage||old.fixtures!=self.show.fixtures||old.profiles!=self.show.profiles{self.geometry_revision=self.geometry_revision.wrapping_add(1);}if old!=self.show{self.force_redraw=true;if !self.reset_history{self.dirty=true;if !self.grouped{if self.undo.len()==32{self.undo.pop_front();}self.undo.push_back(old);self.redo.clear();}self.grouped=ctx.input(|i|i.pointer.any_down());}}}
         if !ctx.input(|i|i.pointer.any_down()){self.grouped=false;}
         let fade_end=self.fade_delay+self.fade_len.max(self.fade_pos_len).max(self.fade_col_len);
-        let moving=self.playing||self.tc_run||self.strobe||!self.fx_triggers.is_empty()||self.fade_elapsed<fade_end||self.live.values().any(|l|l.fx>0||l.tilt_saw.is_some()||l.strobe>0.01)||self.screen==Screen::Pixels||self.freeze.is_some()||self.show.on_air.iter().filter_map(|id|self.show.scene(*id)).any(|s|s.chase.steps.len()>1);
+        let moving=self.playing||self.tc_run||self.strobe||!self.fx_triggers.is_empty()||self.fade_elapsed<fade_end||self.prog_fade_elapsed<self.prog_fade_dur||self.live.values().any(|l|l.fx>0||l.tilt_saw.is_some()||l.strobe>0.01)||self.screen==Screen::Pixels||self.freeze.is_some()||self.show.on_air.iter().filter_map(|id|self.show.scene(*id)).any(|s|s.chase.steps.len()>1);
         let preview=self.screen.has_stage() && (self.spinning || self.animated_screen() || self.active_effects() || moving);
         let io=self.output.enabled() || self.remote.is_some() || self.midi.connected();
         let interval=if preview {1./f64::from(self.preview_fps())} else if matches!(self.screen.mode(),Mode::Program|Mode::Show) {0.033} else {0.15};

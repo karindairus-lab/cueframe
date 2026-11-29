@@ -68,20 +68,25 @@ impl Desk {
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     self.blackout_button(ui);
                     let dmx_on = self.output.enabled();
-                    if ui.add(
-                        Button::new(RichText::new(if dmx_on { "DMX LIVE" } else { "DMX OFF" }).size(11.).strong().color(if dmx_on { OK } else { MUTED }))
-                            .fill(if dmx_on { OK_TINT } else { LIFT })
-                            .stroke(Stroke::new(1_f32, if dmx_on { OK_EDGE } else { EDGE }))
-                            .corner_radius(RADIUS)
-                            .min_size(vec2(68., 28.)),
-                    ).on_hover_text("DMX network status · Click to open Output").clicked() {
+                    if crate::ui_kit::status_button(
+                        ui,
+                        if dmx_on { "DMX LIVE" } else { "DMX OFF" },
+                        if dmx_on { OK } else { MUTED },
+                        dmx_on,
+                        OK_TINT,
+                        OK_EDGE,
+                        OK,
+                    )
+                    .on_hover_text("DMX network status · Click to open Output")
+                    .clicked()
+                    {
                         self.go_to(Screen::Output);
                     }
                     if master {
                         ui.separator();
                         ui.monospace(format!("{:3}%", (self.show.master * 100.).round() as i32));
-                        ui.spacing_mut().slider_width = if width < 900. { 64. } else { 96. };
-                        ui.add(Slider::new(&mut self.show.master, 0.0..=1.0).show_value(false)).on_hover_text("Grand master");
+                        let slider_w = if width < 900. { 68. } else { 104. };
+                        crate::ui_kit::inline_slider(ui, &mut self.show.master, 0.0..=1.0, slider_w).on_hover_text("Grand master");
                         if width >= 900. { small(ui, "Master"); }
                     }
                 });
@@ -92,8 +97,18 @@ impl Desk {
     fn show_menu(&mut self, ui: &mut Ui, ctx: &Context) {
         let raw_doc = if self.dirty { format!("{} *", self.show.name) } else { self.show.name.clone() };
         let doc: String = if raw_doc.chars().count() > 14 { format!("{}…", raw_doc.chars().take(13).collect::<String>()) } else { raw_doc };
+        let show_mode = self.screen == Screen::Perform;
         ui.menu_button(RichText::new(format!("{doc}  ▾")).size(13.5).color(INK), |ui| {
             ui.set_min_width(185.);
+            if show_mode {
+                if ui.button("Open show…").clicked() { ui.close_menu(); self.replace(Replace::Open, ctx, false); }
+                ui.separator();
+                if ui.button("Save show").clicked() { ui.close_menu(); self.save_current(); }
+                if ui.button("Save as…").clicked() { ui.close_menu(); self.ask_file(FileAction::Save); }
+                ui.separator();
+                if ui.button("Controls").clicked() { ui.close_menu(); self.help = true; }
+                return;
+            }
             for (name, act) in [("New show", Replace::Empty), ("Open show…", Replace::Open), ("Open example", Replace::Demo), ("Open festival 100K (296 fixtures)", Replace::Concert)] {
                 if ui.button(name).clicked() { ui.close_menu(); self.replace(act, ctx, false); }
             }
@@ -117,7 +132,7 @@ impl Desk {
             Button::new(RichText::new("Blackout").strong().color(if self.black { Color32::WHITE } else { MUTED }))
                 .fill(if self.black { ALERT_FILL } else { LIFT })
                 .stroke(Stroke::new(1_f32, if self.black { ALERT } else { EDGE }))
-                .corner_radius(RADIUS)
+                .corner_radius(CornerRadius::same(crate::ui_kit::HIG_RADIUS as u8))
                 .min_size(vec2(76., 28.)),
         ).on_hover_text("Toggle blackout · Space").clicked() {
             self.black = !self.black;
@@ -206,7 +221,7 @@ impl Desk {
     fn panels(&mut self, ctx: &Context) {
         let width = ctx.screen_rect().width();
         if self.master_column(width) {
-            SidePanel::right("live_master").exact_width((width * 0.095).clamp(118., 142.)).frame(Frame::new().fill(PANEL).inner_margin(Margin::symmetric(9, 10))).show(ctx, |ui| {
+            SidePanel::right("live_master").exact_width((width * 0.115).clamp(138., 162.)).frame(Frame::new().fill(PANEL).inner_margin(Margin::symmetric(9, 10))).show(ctx, |ui| {
                 self.master_panel(ui);
             });
         } else {
@@ -226,8 +241,19 @@ impl Desk {
                         ui.horizontal(|ui| {
                             heading(ui, "Programmer");
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                if !self.show.programmer.is_empty() {
-                                    ui.label(RichText::new(format!("{} active", self.show.programmer.len())).size(11.).color(INFO));
+                                ui.spacing_mut().item_spacing.x = 4.;
+                                ui.add_sized(vec2(44., 22.), DragValue::new(&mut self.prog_fade).range(0.0..=10.0).speed(0.1).suffix("s"))
+                                    .on_hover_text("Programmer live crossfade time");
+                                let mut b = self.blind;
+                                if crate::ui_kit::chip(ui, "Blind", b, Some(INFO))
+                                    .on_hover_text("Edit in 3D preview without changing live DMX (⌘B)")
+                                    .clicked()
+                                {
+                                    b = !b;
+                                    self.set_blind(b);
+                                }
+                                if self.blind && ui.small_button("Apply").on_hover_text("Push blind programmer to live DMX").clicked() {
+                                    self.apply_blind();
                                 }
                             });
                         });
@@ -255,7 +281,7 @@ impl Desk {
             let height = ctx.available_rect().height();
             TopBottomPanel::bottom("looks_workbench")
                 .resizable(true)
-                .default_height((height * 0.42).clamp(220., 360.))
+                .default_height((height * 0.40).clamp(215., 340.))
                 .height_range(155.0..=(height * 0.7).max(155.))
                 .frame(Frame::new().fill(PANEL).inner_margin(Margin::symmetric(12, 8)))
                 .show(ctx, |ui| if inspector { ScrollArea::vertical().id_salt("looks_bank").show(ui, |ui| self.looks_panel(ui)); } else { self.live_panel(ui) });
@@ -266,9 +292,9 @@ impl Desk {
                 Screen::Patch => self.patch_panel(ui),
                 Screen::Cues => self.cues_panel(ui),
                 Screen::Pixels => self.pixels_panel(ui),
-                Screen::Midi => { heading(ui, "MIDI"); self.midi_panel(ui); }
-                // Remote draws the outputs panel until the Setup screens are split.
-                Screen::Output | Screen::Remote => self.outputs_panel(ui),
+                Screen::Midi => self.midi_panel(ui),
+                Screen::Output => self.outputs_panel(ui),
+                Screen::Remote => self.remote_panel(ui),
             }
         });
     }

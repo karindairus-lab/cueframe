@@ -5,50 +5,60 @@ use std::{collections::BTreeSet, path::{Path, PathBuf}};
 impl Desk {
     pub fn fixture_select(&mut self, ui: &mut Ui) {
         ui.horizontal_wrapped(|ui| {
-            if pill(ui, "All", self.sel.len() == self.show.fixtures.len() && !self.sel.is_empty()).clicked() {
+            ui.spacing_mut().item_spacing = vec2(4., 4.);
+            if crate::ui_kit::chip(ui, "All", self.sel.len() == self.show.fixtures.len() && !self.sel.is_empty(), None).clicked() {
                 self.sel = self.show.fixtures.iter().map(|f| f.id).collect();
             }
-            if pill(ui, "None", self.sel.is_empty()).clicked() { self.sel.clear(); }
+            if crate::ui_kit::chip(ui, "None", self.sel.is_empty(), None).clicked() { self.sel.clear(); }
             for g in &self.show.groups {
-                if pill(ui, &g.name, !g.fixtures.is_empty() && g.fixtures.len() == self.sel.len() && g.fixtures.iter().all(|id| self.sel.contains(id))).clicked() {
+                let active = !g.fixtures.is_empty() && g.fixtures.len() == self.sel.len() && g.fixtures.iter().all(|id| self.sel.contains(id));
+                if crate::ui_kit::chip(ui, &g.name, active, None).clicked() {
                     self.sel = g.fixtures.iter().copied().collect();
                     self.inspector = 0;
                 }
             }
         });
         if self.screen.mode() == Mode::Program && !self.show.fixtures.is_empty() {
-            let cols = (ui.available_width() / 78.).floor().clamp(2., 6.) as usize;
-            let width = (ui.available_width() / cols as f32 - 7.).max(32.);
+            ui.add_space(4.);
+            let badge = format!("{}/{}", self.sel.len(), self.show.fixtures.len());
             let mut pick = None;
-            ScrollArea::vertical().id_salt("live_fixture_grid").max_height(152.).show_rows(ui, 31., self.show.fixtures.len().div_ceil(cols), |ui, rows| {
-                for row in rows {
-                    ui.horizontal(|ui| for f in self.show.fixtures.iter().skip(row * cols).take(cols) {
-                        let (r, res) = ui.allocate_exact_size(vec2(width, 30.), Sense::click());
-                        let selected = self.sel.contains(&f.id);
-                        let in_prog = self.show.programmer.contains_key(&f.id);
-                        let look = self.live.get(&f.id).copied().unwrap_or(f.home);
-                        let rgb = look.rendered_rgb();
-                        let lit = rgb.iter().copied().max().unwrap_or(0) > 10;
-                        let p = ui.painter();
-                        p.rect_filled(r, RADIUS, if selected { ACCENT_TINT } else if res.hovered() { HOVER } else { CARD });
-                        p.rect_stroke(r.shrink(0.5), RADIUS, Stroke::new(if selected { 1.4_f32 } else { 1.0_f32 }, if selected { ACCENT } else if in_prog { INFO } else { EDGE }), StrokeKind::Inside);
-                        let swatch = if lit { color(rgb) } else { EDGE };
-                        p.rect_filled(Rect::from_min_size(r.left_top() + vec2(3., 5.), vec2(3.5, r.height() - 11.)), RADIUS, swatch);
-                        let dim = look.dim.clamp(0., 1.);
-                        if dim > 0.01 {
-                            p.rect_filled(Rect::from_min_max(pos2(r.left() + 4., r.bottom() - 3.), pos2(r.left() + 4. + (r.width() - 8.) * dim, r.bottom() - 1.)), RADIUS, swatch);
-                        }
-                        if in_prog {
-                            p.circle_filled(r.right_top() + vec2(-6., 6.), 2.5, INFO);
-                        }
-                        let label = format!("{}.{:03}", f.universe, f.address);
-                        p.text(r.center() + vec2(2., -1.), Align2::CENTER_CENTER, label, FontId::monospace(12.), INK);
-                        let prof_name = &self.show.profiles[f.profile].name;
-                        if res.on_hover_text(format!("{}\n{}\nU{} · Ch {}  ·  Dim {:.0}%", f.name, prof_name, f.universe, f.address, dim * 100.)).clicked() {
-                            pick = Some(f.id);
-                        }
-                    });
-                }
+            crate::ui_kit::disclosure(ui, "prog_fixture_grid", "Fixtures", Some(&badge), false, |ui| {
+                let cols = (ui.available_width() / 74.).floor().clamp(2., 6.) as usize;
+                let width = (ui.available_width() / cols as f32 - 6.).max(32.);
+                ScrollArea::vertical().id_salt("live_fixture_grid").max_height(148.).show_rows(ui, 30., self.show.fixtures.len().div_ceil(cols), |ui, rows| {
+                    for row in rows {
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 4.;
+                            for f in self.show.fixtures.iter().skip(row * cols).take(cols) {
+                                let (r, res) = ui.allocate_exact_size(vec2(width, 28.), Sense::click());
+                                let selected = self.sel.contains(&f.id);
+                                let in_prog = self.show.programmer.contains_key(&f.id);
+                                let look = self.live.get(&f.id).copied().unwrap_or(f.home);
+                                let rgb = look.rendered_rgb();
+                                let lit = rgb.iter().copied().max().unwrap_or(0) > 10;
+                                let p = ui.painter();
+                                let cr = CornerRadius::same(crate::ui_kit::HIG_RADIUS as u8);
+                                p.rect_filled(r, cr, if selected { ACCENT_TINT } else if res.hovered() { HOVER } else { LIFT });
+                                p.rect_stroke(r.shrink(0.5), cr, Stroke::new(if selected { 1.4_f32 } else { 1.0_f32 }, if selected { ACCENT } else if in_prog { INFO } else { EDGE }), StrokeKind::Inside);
+                                let swatch = if lit { color(rgb) } else { EDGE };
+                                p.rect_filled(Rect::from_min_size(r.left_top() + vec2(3., 5.), vec2(3.5, r.height() - 11.)), RADIUS, swatch);
+                                let dim = look.dim.clamp(0., 1.);
+                                if dim > 0.01 {
+                                    p.rect_filled(Rect::from_min_max(pos2(r.left() + 4., r.bottom() - 3.), pos2(r.left() + 4. + (r.width() - 8.) * dim, r.bottom() - 1.)), RADIUS, swatch);
+                                }
+                                if in_prog {
+                                    p.circle_filled(r.right_top() + vec2(-6., 6.), 2.5, INFO);
+                                }
+                                let label = format!("{}.{:03}", f.universe, f.address);
+                                p.text(r.center() + vec2(2., -1.), Align2::CENTER_CENTER, label, FontId::monospace(11.5), INK);
+                                let prof_name = &self.show.profiles[f.profile].name;
+                                if res.on_hover_text(format!("{}\n{}\nU{} · Ch {}  ·  Dim {:.0}%", f.name, prof_name, f.universe, f.address, dim * 100.)).clicked() {
+                                    pick = Some(f.id);
+                                }
+                            }
+                        });
+                    }
+                });
             });
             if let Some(id) = pick { self.select(id, ui.input(|i| i.modifiers.shift || i.modifiers.command)); }
         }
@@ -59,18 +69,9 @@ impl Desk {
             heading(ui, "Fixture patch");
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if primary(ui, "+ Patch fixtures").clicked() { self.patch_dialog(); }
-                if ui.button("Import…").clicked() { self.ask_file(FileAction::Import); }
-                if ui.button("Export…").clicked() { self.ask_file(FileAction::Patch); }
+                if crate::ui_kit::button(ui, "Import…", crate::ui_kit::Prominence::Secondary).clicked() { self.ask_file(FileAction::Import); }
+                if crate::ui_kit::button(ui, "Export…", crate::ui_kit::Prominence::Secondary).clicked() { self.ask_file(FileAction::Patch); }
             });
-        });
-        ui.add_space(4.);
-        self.fixture_select(ui);
-        ui.horizontal_wrapped(|ui| {
-            ui.add(TextEdit::singleline(&mut self.filter).hint_text("Find fixture, profile or universe").desired_width(230.));
-            small(ui, format!("{} selected", self.sel.len()));
-            if ui.button("Select in 3D").clicked() { self.go_to(Screen::Stage); self.inspector = 0; }
-            if !self.sel.is_empty() && ui.button("Locate").on_hover_text("Turn selected fixtures on in white at home pan/tilt").clicked() { self.locate_selected(); }
-            if !self.sel.is_empty() && ui.button("Remove selected").clicked() { self.show.remove_fixtures(&self.sel); self.sel.clear(); }
         });
         ui.add_space(4.);
 
@@ -78,13 +79,13 @@ impl Desk {
         let universes: BTreeSet<u16> = self.show.fixtures.iter().map(|f| f.universe).collect();
         if !universes.is_empty() {
             if !universes.contains(&self.mon_u) { self.mon_u = *universes.iter().next().unwrap(); }
-            card(ui, |ui| {
+            crate::ui_kit::card_full(ui, |ui| {
                 let u = self.mon_u;
                 let used: usize = self.show.fixtures.iter().filter(|f| f.universe == u).map(|f| self.show.profiles[f.profile].channels.len()).sum();
                 ui.horizontal_wrapped(|ui| {
                     cap(ui, "UNIVERSE MAP");
                     for univ in &universes {
-                        if pill(ui, &format!("U{univ}"), self.mon_u == *univ).clicked() { self.mon_u = *univ; }
+                        if crate::ui_kit::chip(ui, &format!("U{univ}"), self.mon_u == *univ, None).clicked() { self.mon_u = *univ; }
                     }
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         small(ui, format!("{used} / 512 ch used ({:.0}%) · {} free", used as f32 / 5.12, 512usize.saturating_sub(used)));
@@ -93,26 +94,55 @@ impl Desk {
                 ui.add_space(3.);
                 let (bar, _) = ui.allocate_exact_size(vec2(ui.available_width(), 16.), Sense::hover());
                 let p = ui.painter();
-                p.rect_filled(bar, RADIUS, SUNK);
+                p.rect_filled(bar, 4.0, SUNK);
                 for f in self.show.fixtures.iter().filter(|f| f.universe == u) {
                     let span = self.show.profiles[f.profile].channels.len();
                     let x0 = bar.left() + (f.address as f32 - 1.) / 512. * bar.width();
                     let x1 = bar.left() + ((f.address as usize - 1 + span).min(512) as f32) / 512. * bar.width();
                     let slot = Rect::from_min_max(pos2(x0 + 0.5, bar.top() + 2.), pos2((x1 - 0.5).max(x0 + 2.), bar.bottom() - 2.));
                     let selected = self.sel.contains(&f.id);
-                    p.rect_filled(slot, RADIUS, if selected { ACCENT } else { INFO.gamma_multiply(0.55) });
+                    p.rect_filled(slot, 3.0, if selected { ACCENT } else { INFO.gamma_multiply(0.55) });
                 }
-                p.rect_stroke(bar, RADIUS, Stroke::new(1_f32, EDGE), StrokeKind::Inside);
+                p.rect_stroke(bar, 4.0, Stroke::new(1_f32, EDGE), StrokeKind::Inside);
             });
-            ui.add_space(4.);
+            ui.add_space(6.);
         }
 
+        if ui.available_width() >= 860.0 {
+            let right_w = 276.0;
+            let left_w = (ui.available_width() - right_w - 14.0).max(320.0);
+            let pane_h = ui.available_height().max(280.);
+            let table_h = (pane_h - 40.).clamp(180., 640.);
+            ui.horizontal_top(|ui| {
+                ui.allocate_ui_with_layout(vec2(left_w, pane_h), Layout::top_down(Align::Min), |ui| self.patch_table_pane(ui, table_h));
+                ui.add_space(6.);
+                ui.allocate_ui_with_layout(vec2(right_w, pane_h), Layout::top_down(Align::Min), |ui| self.patch_detail_pane(ui));
+            });
+        } else {
+            ScrollArea::vertical().id_salt("patch_narrow").show(ui, |ui| {
+                self.patch_table_pane(ui, 260.);
+                ui.add_space(8.);
+                self.patch_detail_pane(ui);
+            });
+        }
+    }
+
+    fn patch_table_pane(&mut self, ui: &mut Ui, max_h: f32) {
+        ui.horizontal_wrapped(|ui| {
+            ui.add(TextEdit::singleline(&mut self.filter).hint_text("Find fixture, profile or universe").desired_width(210.));
+            small(ui, format!("{} selected", self.sel.len()));
+            if crate::ui_kit::button(ui, "Select in 3D", crate::ui_kit::Prominence::Secondary).clicked() { self.go_to(Screen::Stage); self.inspector = 0; }
+            if !self.sel.is_empty() {
+                if crate::ui_kit::button(ui, "Locate", crate::ui_kit::Prominence::Tonal).on_hover_text("Turn selected fixtures on in white at home pan/tilt").clicked() { self.locate_selected(); }
+                if crate::ui_kit::button(ui, "Remove selected", crate::ui_kit::Prominence::Destructive).clicked() { self.show.remove_fixtures(&self.sel); self.sel.clear(); }
+            }
+        });
+        ui.add_space(4.);
         let filter = self.filter.to_lowercase();
         let mut select = None;
-        let avail = ui.available_height();
-        ScrollArea::both().id_salt("patch_table").auto_shrink([false, false]).max_height((avail - 125.).max(100.)).show(ui, |ui| {
-            Grid::new("patched_fixtures").striped(true).spacing([18., 7.]).min_row_height(27.).show(ui, |ui| {
-                for h in ["", "FIXTURE", "PROFILE", "UNIVERSE", "ADDRESS", "CHANNELS", "POSITION (m)"] { cap(ui, h); }
+        ScrollArea::both().id_salt("patch_table").auto_shrink([false, false]).min_scrolled_height(max_h).max_height(max_h).show(ui, |ui| {
+            Grid::new("patched_fixtures").striped(true).spacing([12., 7.]).min_row_height(27.).show(ui, |ui| {
+                for h in ["", "FIXTURE", "PROFILE", "U", "ADDR", "CH", "POSITION (m)"] { cap(ui, h); }
                 ui.end_row();
                 for f in &self.show.fixtures {
                     let p = &self.show.profiles[f.profile];
@@ -130,20 +160,22 @@ impl Desk {
             });
         });
         if let Some((id, multi)) = select { self.select(id, multi); }
-        ui.add_space(6.);
-        card(ui, |ui| {
+    }
+
+    fn patch_detail_pane(&mut self, ui: &mut Ui) {
+        crate::ui_kit::section(ui, "EDIT PATCH", |ui| {
             if let Some(id) = self.sel.first().copied() {
                 if let Some(f) = self.show.fixture(id).cloned() {
-                    ui.horizontal_wrapped(|ui| {
-                        cap(ui, "EDIT PATCH");
-                        if let Some(light) = self.show.fixtures.iter_mut().find(|it| it.id == id) {
-                            ui.add(TextEdit::singleline(&mut light.name).desired_width(150.));
-                        }
+                    if let Some(light) = self.show.fixtures.iter_mut().find(|it| it.id == id) {
+                        ui.add(TextEdit::singleline(&mut light.name).desired_width(ui.available_width()));
+                    }
+                    ui.add_space(4.);
+                    ui.horizontal(|ui| {
                         let mut u = f.universe;
                         let mut a = f.address;
                         ui.label("U");
                         let ch = ui.add(DragValue::new(&mut u).range(1..=63999)).changed();
-                        ui.label("Address");
+                        ui.label("Addr");
                         if ui.add(DragValue::new(&mut a).range(1..=512)).changed() || ch {
                             if self.show.patch_ok(u, a, self.show.profiles[f.profile].channels.len(), Some(id)) {
                                 let f = self.show.fixtures.iter_mut().find(|f| f.id == id).unwrap();
@@ -153,7 +185,10 @@ impl Desk {
                                 self.notify("That channel range is occupied.", true);
                             }
                         }
-                        if ui.button("Duplicate").clicked() {
+                    });
+                    ui.add_space(4.);
+                    ui.horizontal_wrapped(|ui| {
+                        if crate::ui_kit::button(ui, "Duplicate", crate::ui_kit::Prominence::Secondary).clicked() {
                             if let Some(a) = self.show.free_address(f.universe, f.profile, 1) {
                                 let mut new = f.clone();
                                 let old = self.base(id);
@@ -169,23 +204,66 @@ impl Desk {
                                 self.notify("No free block in this universe.", true);
                             }
                         }
+                        if crate::ui_kit::button(ui, "Find free", crate::ui_kit::Prominence::Secondary).on_hover_text("Find the next free address range for a batch").clicked() {
+                            self.patch_dialog();
+                        }
                     });
                 }
+            } else {
+                small(ui, "Select a fixture in the table to edit its name, universe, or DMX address.");
+                ui.add_space(4.);
+                if crate::ui_kit::button(ui, "Find free address", crate::ui_kit::Prominence::Secondary).clicked() { self.patch_dialog(); }
             }
-            ui.horizontal_wrapped(|ui| {
-                ui.add(TextEdit::singleline(&mut self.group_name).hint_text("Group name").desired_width(145.));
-                if ui.add_enabled(!self.sel.is_empty(), Button::new("Save selection as group")).clicked() {
-                    self.show.groups.push(Group { name: self.group_name.clone(), fixtures: self.sel.iter().copied().collect() });
+        });
+        ui.add_space(8.);
+        crate::ui_kit::section(ui, "FIXTURE GROUPS", |ui| {
+            ui.horizontal(|ui| {
+                let w = (ui.available_width() - 96.).max(90.);
+                ui.add(TextEdit::singleline(&mut self.group_name).hint_text("Group name").desired_width(w));
+                let prom = if !self.sel.is_empty() { crate::ui_kit::Prominence::Primary } else { crate::ui_kit::Prominence::Secondary };
+                if ui.add_enabled_ui(!self.sel.is_empty(), |ui| crate::ui_kit::button(ui, "Save group", prom)).inner.clicked() {
+                    self.show.groups.push(Group { name: self.group_name.clone(), fixtures: self.sel.iter().copied().collect(), ..Default::default() });
                     self.notify("Fixture group saved.", false);
                 }
-                if ui.button("Refresh address").on_hover_text("Find the next free range for a batch").clicked() { self.patch_dialog(); }
             });
+            ui.add_space(4.);
+            if self.show.groups.is_empty() {
+                small(ui, "Select fixtures and save reusable selection groups.");
+            } else {
+                let mut pick_group = None;
+                let mut del_group = None;
+                for (gi, g) in self.show.groups.iter().enumerate() {
+                    let count = g.fixtures.len();
+                    let all_sel = count > 0 && g.fixtures.iter().all(|id| self.sel.contains(id));
+                    ui.horizontal(|ui| {
+                        let label = format!("{} ({count})", if g.name.trim().is_empty() { "Group" } else { &g.name });
+                        if crate::ui_kit::chip(ui, &label, all_sel, None).clicked() {
+                            pick_group = Some(g.fixtures.clone());
+                        }
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            if ui.add_sized(vec2(22., 22.), Button::new("×").corner_radius(crate::ui_kit::HIG_RADIUS)).on_hover_text("Delete group").clicked() {
+                                del_group = Some(gi);
+                            }
+                        });
+                    });
+                }
+                if let Some(ids) = pick_group { self.sel = ids.into_iter().collect(); }
+                if let Some(gi) = del_group { self.show.groups.remove(gi); }
+            }
         });
     }
 
     pub fn live_panel(&mut self, ui: &mut Ui) {
         ScrollArea::vertical().id_salt("live_all").show(ui, |ui| {
-            heading(ui, "Scenes");
+            ui.horizontal(|ui| {
+                heading(ui, "Scenes");
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    ui.add(DragValue::new(&mut self.prog_fade).range(0.0..=10.0).speed(0.1).suffix("s").prefix("Fade "));
+                    let b = self.blind;
+                    if crate::ui_kit::chip(ui, "Blind", b, Some(INFO)).clicked() { self.set_blind(!b); }
+                    if self.blind && crate::ui_kit::button(ui, "Apply", crate::ui_kit::Prominence::Primary).clicked() { self.apply_blind(); }
+                });
+            });
             self.fixture_select(ui);
             ui.add_space(6.);
             if ui.available_width() < 680. {
@@ -205,7 +283,7 @@ impl Desk {
     }
 
     pub(crate) fn looks_panel(&mut self, ui: &mut Ui) {
-        card(ui, |ui| {
+        crate::ui_kit::card_full(ui, |ui| {
             cap(ui, "SCENE BANK");
             ui.horizontal_wrapped(|ui| {
                 small(ui, "Page");
@@ -234,9 +312,9 @@ impl Desk {
                         let co = color(c);
                         let (r, res) = ui.allocate_exact_size(vec2(142., 46.), Sense::click());
                         let p = ui.painter();
-                        p.rect_filled(r, RADIUS, if editing { ACCENT_TINT } else if res.hovered() { HOVER } else { LIFT });
-                        p.rect_stroke(r.shrink(0.5), RADIUS, Stroke::new(if editing { 1.5_f32 } else { 1.0_f32 }, if editing { ACCENT } else if active { co } else { EDGE }), StrokeKind::Inside);
-                        p.rect_filled(Rect::from_min_size(r.left_top() + vec2(3., 6.), vec2(4., r.height() - 12.)), RADIUS, co);
+                        p.rect_filled(r, crate::ui_kit::HIG_RADIUS, if editing { ACCENT_TINT } else if res.hovered() { HOVER } else { LIFT });
+                        p.rect_stroke(r.shrink(0.5), crate::ui_kit::HIG_RADIUS, Stroke::new(if editing { 1.5_f32 } else { 1.0_f32 }, if editing { ACCENT } else if active { co } else { EDGE }), StrokeKind::Inside);
+                        p.rect_filled(Rect::from_min_size(r.left_top() + vec2(3., 6.), vec2(4., r.height() - 12.)), 2.0, co);
                         p.text(r.left_top() + vec2(12., 7.), Align2::LEFT_TOP, &name, FontId::proportional(13.), INK);
                         let tag = if active { "ON AIR" } else if flash { "FLASH" } else if chase { "CHASE" } else { "SCENE" };
                         p.text(r.left_bottom() + vec2(12., -6.), Align2::LEFT_BOTTOM, format!("{tag} · {fade:.1}s"), FontId::proportional(10.5), if active { co } else { MUTED });
@@ -262,20 +340,24 @@ impl Desk {
         });
         ui.add_space(8.);
 
-        card(ui, |ui| {
+        crate::ui_kit::card_full(ui, |ui| {
             cap(ui, "PRESETS POOL");
+            crate::ui_kit::segmented(
+                ui,
+                "preset_kind_seg",
+                &mut self.preset_kind,
+                &[
+                    (PresetKind::All, "All", "Show all preset kinds"),
+                    (PresetKind::Position, "Position", "Pan/tilt position presets"),
+                    (PresetKind::Color, "Color", "Color presets"),
+                    (PresetKind::Beam, "Beam", "Gobo, prism, zoom & frost presets"),
+                    (PresetKind::Dimmer, "Dimmer", "Intensity presets"),
+                ],
+            );
+            ui.add_space(4.);
             ui.horizontal_wrapped(|ui| {
-                for (k, label) in [
-                    (PresetKind::All, "All"),
-                    (PresetKind::Position, "Position"),
-                    (PresetKind::Color, "Color"),
-                    (PresetKind::Beam, "Beam"),
-                    (PresetKind::Dimmer, "Dimmer"),
-                ] {
-                    if pill(ui, label, self.preset_kind == k).clicked() { self.preset_kind = k; }
-                }
-                ui.add(TextEdit::singleline(&mut self.preset_name).desired_width(110.).hint_text("Preset name"));
-                if primary(ui, "Store preset").clicked() {
+                ui.add(TextEdit::singleline(&mut self.preset_name).desired_width(130.).hint_text("Preset name"));
+                if crate::ui_kit::button(ui, "Store preset", crate::ui_kit::Prominence::Primary).clicked() {
                     let kind = self.preset_kind;
                     let name = self.preset_name.clone();
                     self.store_preset(kind, &name);
@@ -337,7 +419,7 @@ impl Desk {
             let active = self.show.on_air.contains(&id);
             let pages = self.show.pages.clone();
             if let Some(sc) = self.show.scenes.iter_mut().find(|s| s.id == id) {
-                card(ui, |ui| {
+                crate::ui_kit::card_full(ui, |ui| {
                     ui.horizontal(|ui| {
                         cap(ui, "EDIT SCENE");
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -373,19 +455,26 @@ impl Desk {
                         ui.label("Fade");
                         ui.add(DragValue::new(&mut sc.fade).range(0.0..=120.).speed(0.05).suffix(" s"));
                         ui.label("Merge");
-                        for (m, label) in [(MergeMode::Htp, "HTP"), (MergeMode::Ltp, "LTP"), (MergeMode::Temp, "Temp")] {
-                            if pill(ui, label, sc.merge == m).clicked() { sc.merge = m; }
-                        }
+                        crate::ui_kit::segmented_compact(
+                            ui,
+                            ("scene_merge", id),
+                            &mut sc.merge,
+                            &[
+                                (MergeMode::Htp, "HTP", "Highest Takes Precedence"),
+                                (MergeMode::Ltp, "LTP", "Latest Takes Precedence"),
+                                (MergeMode::Temp, "Temp", "Proportional blend by scene level"),
+                            ],
+                        );
                         ui.checkbox(&mut sc.flash, "Momentary flash");
                         ComboBox::from_id_salt("move_scene").selected_text(&pages[sc.page]).show_ui(ui, |ui| {
                             for (i, n) in pages.iter().enumerate() { ui.selectable_value(&mut sc.page, i, n); }
                         });
                     });
                     ui.horizontal_wrapped(|ui| {
-                        if pill(ui, if active { "Turn off" } else { "Fire scene" }, active).clicked() { do_fire = true; }
-                        if ui.button("Update look").clicked() { do_update = true; }
-                        if ui.button("Add to cue list").clicked() { do_add_cue = true; }
-                        if ui.button("Delete").clicked() { do_delete = true; }
+                        if crate::ui_kit::button(ui, if active { "Turn off" } else { "Fire scene" }, crate::ui_kit::Prominence::Tonal).clicked() { do_fire = true; }
+                        if crate::ui_kit::button(ui, "Update look", crate::ui_kit::Prominence::Secondary).clicked() { do_update = true; }
+                        if crate::ui_kit::button(ui, "Add to cue list", crate::ui_kit::Prominence::Secondary).clicked() { do_add_cue = true; }
+                        if crate::ui_kit::button(ui, "Delete", crate::ui_kit::Prominence::Destructive).clicked() { do_delete = true; }
                     });
                 });
                 ui.add_space(8.);
@@ -409,7 +498,7 @@ impl Desk {
             }
         }
 
-        card(ui, |ui| {
+        crate::ui_kit::card_full(ui, |ui| {
             ui.collapsing("Step chase builder", |ui| {
                 let count = self.draft_steps.len();
                 small(ui, format!("{count} recorded steps"));
@@ -477,7 +566,7 @@ impl Desk {
         });
         ui.add_space(4.);
 
-        card(ui, |ui| {
+        crate::ui_kit::card_full(ui, |ui| {
             ui.horizontal_wrapped(|ui| {
                 ui.label(RichText::new(tc(self.playhead, self.show.fps)).monospace().size(24.).color(INFO));
                 ui.add_space(8.);
@@ -568,13 +657,22 @@ impl Desk {
         });
         ui.add_space(4.);
 
-        card(ui, |ui| {
+        crate::ui_kit::card_full(ui, |ui| {
             ui.horizontal_wrapped(|ui| {
                 let name = self.show.scene(self.selected_cue_scene).map(|s| s.name.clone()).unwrap_or_else(|| "Choose scene".into());
                 ComboBox::from_id_salt("cue_src").selected_text(name).show_ui(ui, |ui| {
                     for s in &self.show.scenes { ui.selectable_value(&mut self.selected_cue_scene, s.id, &s.name); }
                 });
                 if primary(ui, "+ Add cue").clicked() { self.append_cue(self.selected_cue_scene); }
+                ui.separator();
+                for (name, action) in [("+ Blackout", CueAction::Blackout { all: true }), ("+ Strobe", CueAction::Strobe { duration: 1., rate: self.strobe_rate, mode: self.strobe_mode, white: self.strobe_white })] {
+                    if crate::ui_kit::button(ui, name, crate::ui_kit::Prominence::Secondary).clicked() {
+                        let at = self.show.cues.iter().map(|c| c.at + c.hold).fold(0., f32::max);
+                        self.show.cues.push(Cue { scene: 0, name: name[2..].into(), at, fade: 0., hold: 1., follow: false, track: self.cue_track, timed: true, action, ..Default::default() });
+                    }
+                }
+            });
+            ui.horizontal_wrapped(|ui| {
                 ui.label("Snap");
                 let opts = ["Off", "Quarter beat", "Beat", "Bar"];
                 ComboBox::from_id_salt("snap").selected_text(opts[self.snap]).show_ui(ui, |ui| {
@@ -585,17 +683,11 @@ impl Desk {
                 ComboBox::from_id_salt("cue_track").selected_text(&self.show.tracks[self.cue_track]).show_ui(ui, |ui| {
                     for (i, n) in self.show.tracks.iter().enumerate() { ui.selectable_value(&mut self.cue_track, i, n); }
                 });
-                ui.add(TextEdit::singleline(&mut self.new_track).desired_width(92.).hint_text("Track name"));
-                if ui.add_enabled(!self.new_track.trim().is_empty() && self.show.tracks.len() < 16, Button::new("+ Track")).clicked() {
+                ui.add(TextEdit::singleline(&mut self.new_track).desired_width(105.).hint_text("Track name"));
+                if ui.add_enabled(!self.new_track.trim().is_empty() && self.show.tracks.len() < 16, Button::new("+ Track").corner_radius(crate::ui_kit::HIG_RADIUS)).clicked() {
                     self.show.tracks.push(self.new_track.trim().to_string());
                     self.cue_track = self.show.tracks.len() - 1;
                     self.new_track.clear();
-                }
-                for (name, action) in [("+ Blackout", CueAction::Blackout { all: true }), ("+ Strobe", CueAction::Strobe { duration: 1., rate: self.strobe_rate, mode: self.strobe_mode, white: self.strobe_white })] {
-                    if ui.button(name).clicked() {
-                        let at = self.show.cues.iter().map(|c| c.at + c.hold).fold(0., f32::max);
-                        self.show.cues.push(Cue { scene: 0, name: name[2..].into(), at, fade: 0., hold: 1., follow: false, track: self.cue_track, timed: true, action, ..Default::default() });
-                    }
                 }
             });
         });
@@ -605,13 +697,13 @@ impl Desk {
         let mut remove = None;
         let mut reorder = None;
         ScrollArea::both().id_salt("cues_table").show(ui, |ui| {
-            Grid::new("cue_grid").striped(true).spacing([14., 6.]).min_row_height(28.).show(ui, |ui| {
-                for h in ["CUE", "NAME", "TRACK", "TIMED", "TIMECODE (s)", "DELAY (s)", "FADE (s)", "HOLD (s)", "MIB", "FOLLOW", "ORDER", ""] { cap(ui, h); }
+            Grid::new("cue_grid").striped(true).spacing([8., 6.]).min_row_height(28.).show(ui, |ui| {
+                for h in ["#", "NAME", "TRACK", "TC", "AT (s)", "DELAY", "FADE", "HOLD", "MIB", "FOLLOW", "ORDER", ""] { cap(ui, h); }
                 ui.end_row();
                 for (i, c) in self.show.cues.iter_mut().enumerate() {
                     ui.push_id(i, |ui| { if pill(ui, &format!("{:02}  ›", i + 1), self.cue == Some(i)).clicked() { go = Some(i); } });
-                    ui.add_sized([165., 25.], TextEdit::singleline(&mut c.name));
-                    ComboBox::from_id_salt(("track_for", i)).width(84.).selected_text(&self.show.tracks[c.track]).show_ui(ui, |ui| {
+                    ui.add_sized([118., 25.], TextEdit::singleline(&mut c.name));
+                    ComboBox::from_id_salt(("track_for", i)).width(72.).selected_text(&self.show.tracks[c.track]).show_ui(ui, |ui| {
                         for (k, n) in self.show.tracks.iter().enumerate() { ui.selectable_value(&mut c.track, k, n); }
                     });
                     ui.checkbox(&mut c.timed, "");
@@ -625,7 +717,7 @@ impl Desk {
                         if ui.small_button("↑").clicked() && i > 0 { reorder = Some((i, i - 1)); }
                         if ui.small_button("↓").clicked() { reorder = Some((i, i + 1)); }
                     });
-                    if ui.small_button("Remove").clicked() { remove = Some(i); }
+                    if ui.add_sized(vec2(24., 22.), Button::new("×").corner_radius(crate::ui_kit::HIG_RADIUS)).on_hover_text("Remove cue").clicked() { remove = Some(i); }
                     ui.end_row();
                 }
             });
@@ -643,10 +735,20 @@ impl Desk {
             });
         });
         ui.add_space(4.);
-        card(ui, |ui| {
+        crate::ui_kit::card_full(ui, |ui| {
             ui.horizontal_wrapped(|ui| {
                 let p = &mut self.show.pixels;
-                for (i, n) in ["Bands", "Ripple", "Checker", "Image"].iter().enumerate() { if pill(ui, n, p.mode == i).clicked() { p.mode = i; } }
+                crate::ui_kit::segmented_compact(
+                    ui,
+                    "pixel_mode_seg",
+                    &mut p.mode,
+                    &[
+                        (0, "Bands", "Moving color bands"),
+                        (1, "Ripple", "Radial wave ripple"),
+                        (2, "Checker", "Animated checkerboard"),
+                        (3, "Image", "Imported image"),
+                    ],
+                );
                 ui.separator();
                 ui.color_edit_button_srgb(&mut p.colors[0]);
                 ui.color_edit_button_srgb(&mut p.colors[1]);
@@ -665,11 +767,13 @@ impl Desk {
             });
         });
         ui.add_space(6.);
-        let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), (ui.available_height() - 115.).clamp(85., 400.)), Sense::hover());
+        let has_sidebar = self.sidebar && ui.ctx().screen_rect().width() > 760.;
+        let reserve_bottom = if has_sidebar { 48. } else { 120. };
+        let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), (ui.available_height() - reserve_bottom).clamp(85., 420.)), Sense::hover());
         let p = &self.show.pixels;
         let paint = ui.painter_at(rect);
-        paint.rect_filled(rect, RADIUS, CARD);
-        paint.rect_stroke(rect, RADIUS, Stroke::new(1_f32, EDGE), StrokeKind::Inside);
+        paint.rect_filled(rect, crate::ui_kit::HIG_RADIUS, CARD);
+        paint.rect_stroke(rect, crate::ui_kit::HIG_RADIUS, Stroke::new(1_f32, EDGE), StrokeKind::Inside);
         let sq = ((rect.width() - 16.) / p.cols as f32).min((rect.height() - 16.) / p.rows as f32);
         let min = rect.center() - vec2(p.cols as f32 * sq, p.rows as f32 * sq) * 0.5;
         for y in 0..p.rows {
@@ -679,14 +783,17 @@ impl Desk {
             }
         }
         ui.add_space(6.);
-        self.fixture_select(ui);
+        if !has_sidebar {
+            self.fixture_select(ui);
+        }
         ui.horizontal_wrapped(|ui| {
-            if ui.add_enabled(!self.sel.is_empty(), accent_button("Apply to selected fixtures")).clicked() {
+            let prom = if !self.sel.is_empty() { crate::ui_kit::Prominence::Primary } else { crate::ui_kit::Prominence::Secondary };
+            if ui.add_enabled_ui(!self.sel.is_empty(), |ui| crate::ui_kit::button(ui, "Apply to selected fixtures", prom)).inner.clicked() {
                 let mode = self.show.pixels.mode;
                 self.edit_lamps(|l| { l.set_fx(12 + mode); l.dim = 1.; });
                 self.notify("Pixel map applied to the selected fixtures.", false);
             }
-            if ui.button("View on stage").clicked() { self.go_to(Screen::Looks); }
+            if crate::ui_kit::button(ui, "View on stage", crate::ui_kit::Prominence::Secondary).clicked() { self.go_to(Screen::Looks); }
             small(ui, format!("{} fixtures selected", self.sel.len()));
         });
     }
@@ -697,15 +804,22 @@ impl Desk {
             badge(ui, if self.output.enabled() { OK } else { MUTED }, if self.output.enabled() { "Transmitting live DMX" } else { "Simulation" });
         });
         ui.add_space(4.);
-        card(ui, |ui| {
+        crate::ui_kit::card_full(ui, |ui| {
             let mut scan_artnet = false;
             let mut scan_usb = false;
             ui.horizontal_wrapped(|ui| {
                 let on = self.output.enabled();
                 ui.add_enabled_ui(!on, |ui| {
-                    for k in [Protocol::ArtNet, Protocol::Sacn, Protocol::UsbDmxPro] {
-                        if pill(ui, k.name(), self.output.protocol == k).clicked() { self.output.protocol = k; }
-                    }
+                    crate::ui_kit::segmented_compact(
+                        ui,
+                        "output_protocol_seg",
+                        &mut self.output.protocol,
+                        &[
+                            (Protocol::ArtNet, Protocol::ArtNet.name(), "Art-Net UDP DMX"),
+                            (Protocol::Sacn, Protocol::Sacn.name(), "Streaming ACN (E1.31)"),
+                            (Protocol::UsbDmxPro, Protocol::UsbDmxPro.name(), "USB DMX Pro serial"),
+                        ],
+                    );
                     if self.output.protocol == Protocol::UsbDmxPro {
                         ui.label("Port");
                         ComboBox::from_id_salt("usb_port_sel").width(185.).selected_text(if self.output.usb_port.is_empty() { "Select serial port…" } else { &self.output.usb_port }).show_ui(ui, |ui| {
@@ -722,7 +836,7 @@ impl Desk {
                         if self.output.protocol == Protocol::ArtNet {
                             if ui.small_button("Broadcast").on_hover_text("255.255.255.255 (all Art-Net nodes)").clicked() { self.output.dest = "255.255.255.255".into(); }
                             if ui.small_button("Localhost").clicked() { self.output.dest = "127.0.0.1".into(); }
-                            if ui.add_enabled(self.artnet_scan.is_none(), Button::new("Scan nodes")).clicked() { scan_artnet = true; }
+                            if ui.add_enabled_ui(self.artnet_scan.is_none(), |ui| crate::ui_kit::button(ui, "Scan nodes", crate::ui_kit::Prominence::Secondary)).inner.clicked() { scan_artnet = true; }
                         } else {
                             ui.label("Priority");
                             ui.add(DragValue::new(&mut self.output.priority).range(0..=200));
@@ -731,7 +845,8 @@ impl Desk {
                         }
                     }
                 });
-                if primary(ui, if on { "Stop output" } else { "Start output" }).clicked() {
+                let prom = if on { crate::ui_kit::Prominence::Destructive } else { crate::ui_kit::Prominence::Primary };
+                if crate::ui_kit::button(ui, if on { "Stop output" } else { "Start output" }, prom).clicked() {
                     if on {
                         self.output.stop();
                         self.notify("DMX output stopped.", false);
@@ -752,7 +867,7 @@ impl Desk {
                     small(ui, "Discovered:");
                     for n in &self.artnet_nodes {
                         let label = if n.short_name.is_empty() { format!("{}", n.ip) } else { format!("{} ({})", n.short_name, n.ip) };
-                        if pill(ui, &label, self.output.dest == n.ip.to_string()).clicked() {
+                        if crate::ui_kit::chip(ui, &label, self.output.dest == n.ip.to_string(), None).clicked() {
                             self.output.dest = n.ip.to_string();
                         }
                     }
@@ -765,37 +880,28 @@ impl Desk {
             };
             small(ui, format!("{} packets sent   ·   {port_desc}   ·   40 Hz", self.output.sent));
         });
-        ui.add_space(4.);
-        ui.collapsing("Phone remote", |ui| {
-            if let Some(remote) = &self.remote {
-                let link = remote.link.clone();
-                let address = remote.address.clone();
-                ui.horizontal_wrapped(|ui| {
-                    small(ui, format!("Paired link on {address}"));
-                    if ui.button("Copy remote link").clicked() { ui.ctx().copy_text(link); }
-                    if ui.button("Stop remote").clicked() { self.remote = None; }
-                });
-            } else {
-                ui.horizontal_wrapped(|ui| {
-                    if ui.button("Start LAN remote").clicked() { match crate::remote::Remote::start() { Ok(r) => self.remote = Some(r), Err(e) => self.notify(e, true) } }
-                    small(ui, "Use the pairing link on a phone connected to the same network.");
-                });
-            }
-        });
-        ui.separator();
+        ui.add_space(8.);
 
         let patched_universes: BTreeSet<u16> = self.show.fixtures.iter().map(|f| f.universe).collect();
         ui.horizontal_wrapped(|ui| {
             ui.label(RichText::new("DMX monitor").size(16.).strong());
-            ui.add_space(8.);
+            ui.add_space(6.);
             for univ in &patched_universes {
-                if pill(ui, &format!("U{univ}"), self.mon_u == *univ).clicked() { self.mon_u = *univ; }
+                if crate::ui_kit::chip(ui, &format!("U{univ}"), self.mon_u == *univ, None).clicked() { self.mon_u = *univ; }
             }
             ui.label("Universe");
             ui.add(DragValue::new(&mut self.mon_u).range(1..=63999));
-            for i in 0..4 {
-                if pill(ui, &format!("{}–{}", i * 128 + 1, (i + 1) * 128), self.mon_page == i).clicked() { self.mon_page = i; }
-            }
+            crate::ui_kit::segmented_compact(
+                ui,
+                "dmx_mon_page_seg",
+                &mut self.mon_page,
+                &[
+                    (0, "1–128", "Channels 1 to 128"),
+                    (1, "129–256", "Channels 129 to 256"),
+                    (2, "257–384", "Channels 257 to 384"),
+                    (3, "385–512", "Channels 385 to 512"),
+                ],
+            );
         });
         ui.add_space(4.);
         let empty = [0; 512];
@@ -806,9 +912,10 @@ impl Desk {
                     let is_parked = self.parked.contains_key(&(self.mon_u, ch));
                     let mut val = self.parked.get(&(self.mon_u, ch)).copied().unwrap_or(levels[ch]);
                     ui.label(RichText::new(format!("Test / Park U{}.Ch {:03}", self.mon_u, ch + 1)).color(if is_parked { WARN } else { INK }));
-                    if ui.add(Slider::new(&mut val, 0..=255)).changed() {
+                    if crate::ui_kit::inline_slider(ui, &mut val, 0..=255, 130.).changed() {
                         self.parked.insert((self.mon_u, ch), val);
                     }
+                    ui.monospace(format!("{val:3}"));
                     if ui.small_button("255").clicked() { self.parked.insert((self.mon_u, ch), 255); }
                     if ui.small_button("0").clicked() { self.parked.insert((self.mon_u, ch), 0); }
                     if is_parked && ui.small_button("Unpark").clicked() { self.parked.remove(&(self.mon_u, ch)); }
@@ -860,6 +967,59 @@ impl Desk {
                     }
                 });
             }
+        });
+    }
+
+    /// Dedicated Setup → Remote screen for LAN companion controller pairing.
+    pub fn remote_panel(&mut self, ui: &mut Ui) {
+        ui.horizontal(|ui| {
+            heading(ui, "Phone remote");
+            badge(ui, if self.remote.is_some() { OK } else { MUTED }, if self.remote.is_some() { "Running" } else { "Offline" });
+        });
+        ui.add_space(6.);
+        let w = ui.available_width().min(760.0);
+        ui.allocate_ui_with_layout(vec2(w, 0.), Layout::top_down(Align::Min), |ui| {
+            crate::ui_kit::section(ui, "LAN REMOTE SERVER", |ui| {
+                if let Some(remote) = &self.remote {
+                    let link = remote.link.clone();
+                    let address = remote.address.clone();
+                    small(ui, format!("Active on {address} · Open the pairing URL on a phone or tablet on the same Wi-Fi network."));
+                    ui.add_space(6.);
+                    Frame::new().fill(SUNK).stroke(Stroke::new(1_f32, EDGE)).corner_radius(crate::ui_kit::HIG_RADIUS).inner_margin(Margin::symmetric(10, 8)).show(ui, |ui| {
+                        ui.set_min_width(ui.available_width());
+                        ui.label(RichText::new(&link).monospace().size(12.).color(INFO));
+                    });
+                    ui.add_space(8.);
+                    ui.horizontal_wrapped(|ui| {
+                        if crate::ui_kit::button(ui, "Copy pairing link", crate::ui_kit::Prominence::Primary).clicked() {
+                            ui.ctx().copy_text(link);
+                            self.notify("Remote link copied.", false);
+                        }
+                        if crate::ui_kit::button(ui, "Stop remote", crate::ui_kit::Prominence::Destructive).clicked() {
+                            self.remote = None;
+                            self.notify("LAN remote stopped.", false);
+                        }
+                    });
+                } else {
+                    small(ui, "Trigger scenes, fire cues, fade Master intensity, tap BPM tempo, and toggle blackout from a browser on any phone or tablet connected to the same local network.");
+                    ui.add_space(8.);
+                    if crate::ui_kit::button(ui, "Start LAN remote", crate::ui_kit::Prominence::Primary).clicked() {
+                        match crate::remote::Remote::start() {
+                            Ok(r) => {
+                                self.remote = Some(r);
+                                self.notify("LAN remote started.", false);
+                            }
+                            Err(e) => self.notify(e, true),
+                        }
+                    }
+                }
+            });
+            ui.add_space(8.);
+            crate::ui_kit::section(ui, "PAIRING NOTES", |ui| {
+                small(ui, "• Uses an embedded HTTP server on port 7000 with a session pairing token.");
+                small(ui, "• Works on iOS Safari and Android Chrome with zero app install required.");
+                small(ui, "• Stop the server whenever finished to revoke the active pairing session.");
+            });
         });
     }
 
@@ -963,9 +1123,17 @@ impl Desk {
                 });
                 let sz = OBJECTS[self.add_object].1;
                 small(ui, format!("{} × {} × {} m", sz.x, sz.y, sz.z));
-                if primary(ui, "Add to stage").clicked() {
-                    if let Some(id) = self.show.add_object(self.add_object) { self.select(id, false); self.show_objects = false; } else { self.notify("The scenery limit is 300 objects.", true); }
-                }
+                ui.horizontal(|ui| {
+                    if primary(ui, "Add to stage").clicked() {
+                        if let Some(id) = self.show.add_object(self.add_object) { self.select(id, false); self.show_objects = false; } else { self.notify("The scenery limit is 300 objects.", true); }
+                    }
+                    if matches!(OBJECTS[self.add_object].0, "LED wall" | "LED floor")
+                        && crate::ui_kit::button(ui, "Open LED stage layouts…", crate::ui_kit::Prominence::Secondary).clicked()
+                    {
+                        self.show_objects = false;
+                        self.led_layout_open = true;
+                    }
+                });
             });
             self.show_objects &= open;
         }
@@ -1016,22 +1184,37 @@ impl Desk {
             });
         }
         if self.help {
-            Window::new("Controls").open(&mut self.help).show(ctx, |ui| {
-                for (k, v) in [
-                    ("Drag", "Orbit the stage"),
-                    ("Shift-drag / right drag", "Pan the camera"),
-                    ("Scroll / pinch", "Zoom the camera"),
-                    ("Click / Shift-click", "Select one or more fixtures"),
-                    ("Space", "Toggle blackout"),
-                    ("Escape", "Exit full view, otherwise release playback"),
-                    ("1–9, 0, then letters", "Trigger scenes on this page"),
-                    ("Hold Tab", "Freeze the look (Show)"),
-                    ("Hold Shift", "Strobe (Show)"),
-                    ("W / E", "Move / rotate tool (Stage)"),
-                    ("⌘1 / ⌘2 / ⌘3 / ⌘,", "Build / Program / Show / Setup"),
-                    ("⌘S / ⌘O", "Save / open show"),
-                    ("⌘Z / ⇧⌘Z", "Undo / redo"),
-                ] { ui.horizontal(|ui| { ui.monospace(k); small(ui, v); }); }
+            Window::new("Controls & Live Show Guide").open(&mut self.help).default_width(470.).show(ctx, |ui| {
+                crate::ui_kit::section(ui, "3D STAGE & CAMERA", |ui| {
+                    for (k, v) in [
+                        ("Drag / Scroll", "Orbit & zoom camera"),
+                        ("Shift-drag / Right-drag", "Pan camera"),
+                        ("Shift+F", "Focus camera on selected fixtures"),
+                        ("Click / Shift-click", "Select one or more fixtures"),
+                        ("W / E", "Move / Rotate tool (Build → Stage)"),
+                    ] { ui.horizontal(|ui| { ui.monospace(k); small(ui, v); }); }
+                });
+                ui.add_space(5.);
+                crate::ui_kit::section(ui, "LIVE SHOW PERFORMANCE", |ui| {
+                    for (k, v) in [
+                        ("Space", "Toggle Blackout"),
+                        ("Escape", "Exit full view, otherwise Release playback"),
+                        ("1–9, 0, letters", "Trigger scenes on current bank"),
+                        ("Hold Tab", "Freeze look (Show mode)"),
+                        ("Hold Shift", "Momentary Strobe (Show mode)"),
+                        ("⌘B / ⇧⌘B", "Toggle Blind programmer / Apply to DMX"),
+                    ] { ui.horizontal(|ui| { ui.monospace(k); small(ui, v); }); }
+                });
+                ui.add_space(5.);
+                crate::ui_kit::section(ui, "COMMAND LINE (PRESS /)", |ui| {
+                    for (k, v) in [
+                        ("fix 1..12 at 80", "Select fixtures & set dimmer"),
+                        ("pos cross / fanout", "Apply position preset to selection"),
+                        ("blind on|off|apply", "Isolate programmer from DMX"),
+                        ("pt 1.5 / speed 2", "Set Programmer Fade / FX Speed"),
+                        ("pyro lock|unlock", "Safety lock Flame / CO2 / Spark"),
+                    ] { ui.horizontal(|ui| { ui.monospace(k); small(ui, v); }); }
+                });
             });
         }
     }

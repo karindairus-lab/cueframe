@@ -560,3 +560,119 @@ fn multi_fixture_position_preserves_other_axis_and_supports_sym_fan(){
         assert!((now.tilt-before_fan[k].1).abs()<1e-4);
     }
 }
+#[test]
+fn blind_mode_isolates_dmx_and_crossfades_on_apply(){
+    let mut show=Show::default();
+    let id=show.patch(0,"Wash",1,1,1,false).unwrap()[0];
+    let mut d=Desk::new(show);
+    let ctx=egui::Context::default();
+    let tick_at=|desk:&mut Desk,t:f64|{let _=ctx.run(egui::RawInput{time:Some(t),..Default::default()},|c|desk.tick(c));};
+    // Scene has dim = 0
+    tick_at(&mut d,1.0);
+    assert_eq!(d.levels[&1][5],0);
+
+    // Enable Blind and edit programmer to dim = 1.0 -> 3D live preview shows 1.0, DMX stays 0!
+    d.set_blind(true);
+    d.sel=[id].into_iter().collect();
+    d.edit_lamps(|l|{l.dim=1.0;l.rgb=[255,40,40];});
+    tick_at(&mut d,1.1);
+    assert!((d.live[&id].dim-1.0).abs()<1e-4,"3D preview must show blind edits");
+    assert_eq!(d.levels[&1][5],0,"DMX output must stay isolated in Blind mode");
+
+    // Set 2.0s programmer fade and apply blind -> DMX crossfades smoothly instead of snapping!
+    d.prog_fade=2.0;
+    d.apply_blind();
+    tick_at(&mut d,2.1); // elapsed = 1.0s of 2.0s => smooth(0.5) = 0.5 -> dimmer ~128
+    assert!(!d.blind);
+    assert!((80..=175).contains(&d.levels[&1][5]),"expected mid crossfade dimmer, got {}",d.levels[&1][5]);
+    tick_at(&mut d,3.3);
+    assert_eq!(d.levels[&1][5],255);
+}
+#[test]
+fn group_masters_and_speed_master_scale_output_and_roundtrip(){
+    let dir=Scratch::new("group-master");
+    let mut show=Show::default();
+    let g1_ids=show.patch(1,"Front",1,1,2,false).unwrap();
+    show.groups.push(model::Group{name:"Front".into(),fixtures:g1_ids.clone(),level:0.5});
+    files::validate(&show).expect("valid group master");
+    let path=dir.0.join("gm.lumora");
+    files::save(&path,&show).unwrap();
+    let reopened=Desk::open_document(&path).unwrap();
+    assert!((reopened.show.groups[0].level-0.5).abs()<1e-5);
+
+    let mut d=Desk::new(reopened.show);
+    let ctx=egui::Context::default();
+    d.sel=g1_ids.iter().copied().collect();
+    d.edit_lamps(|l|l.dim=1.0);
+    let _=ctx.run(egui::RawInput{time:Some(1.0),..Default::default()},|c|d.tick(c));
+    assert!((126..=129).contains(&d.levels[&1][0]),"group submaster 50% must scale DMX dimmer, got {}",d.levels[&1][0]);
+
+    // Speed master scales beat progression
+    d.speed_mult=2.0;
+    let b0=d.beat;
+    let _=ctx.run(egui::RawInput{time:Some(1.5),..Default::default()},|c|d.tick(c));
+    assert!((d.beat-b0-2.0).abs()<0.05,"2x speed_mult at 120 BPM over 0.5s must advance 2 beats");
+}
+#[test]
+fn pyro_lock_protects_dmx_and_blocks_pyro_triggers(){
+    let mut show=Show::default();
+    let flame=optics::templates().into_iter().map(|x|x.1).find(|p|p.name.starts_with("DMX flame machine (1")).unwrap();
+    let laser=optics::templates().into_iter().map(|x|x.1).find(|p|p.name.starts_with("RGB animation laser")).unwrap();
+    show.profiles.push(flame);let pf_f=show.profiles.len()-1;
+    show.profiles.push(laser);let pf_l=show.profiles.len()-1;
+    let fid=show.patch(pf_f,"Flame",1,1,1,false).unwrap()[0];
+    let lid=show.patch(pf_l,"Laser",1,10,1,false).unwrap()[0];
+    let mut d=Desk::new(show);
+    let ctx=egui::Context::default();
+
+    d.pyro_locked=true;
+    d.fx_quant=desk::BeatQuant::Now;
+    d.beat=1.0;
+    d.trigger_fx(desk::FxKind::Flame);
+    assert!(d.fx_triggers.is_empty(),"Pyro Safe must block Flame trigger");
+
+    // Even if flame dimmer is pushed in programmer, Pyro Safe zeroes pyro DMX!
+    d.show.programmer.insert(fid,Program{dim:1.0,..Default::default()});
+    d.trigger_fx(desk::FxKind::Laser);
+    d.beat=1.2;
+    let _=ctx.run(egui::RawInput{time:Some(1.0),..Default::default()},|c|d.tick(c));
+    assert_eq!(d.levels[&1][0],0,"Pyro Safe must keep flame DMX channel at 0");
+    assert!(d.live[&lid].dim>0.5,"Laser must still fire when Pyro Safe is locked");
+}
+#[test]
+fn midi_wing_maps_scene_faders_group_masters_and_beat_fx(){
+    let mut show=Show::default();
+    let ids=show.patch(1,"Wash",1,1,2,false).unwrap();
+    let flame=optics::templates().into_iter().map(|x|x.1).find(|p|p.name.starts_with("DMX flame machine (1")).unwrap();
+    show.profiles.push(flame);
+    let fid=show.patch(show.profiles.len()-1,"Flame",1,20,1,false).unwrap()[0];
+    show.groups.push(model::Group{name:"Washes".into(),fixtures:ids.clone(),..Default::default()});
+    let mut d=Desk::new(show);
+    d.sel=ids.iter().copied().collect();
+    d.edit_lamps(|l|l.dim=1.0);
+    d.record();
+    let sid=d.show.scenes[0].id;
+    d.clear_programmer();
+
+    d.show.midi=vec![
+        midi::Mapping{status:0xb0,key:1,target:"Scene level".into(),scene:sid},
+        midi::Mapping{status:0xb0,key:2,target:"Group master".into(),scene:0},
+        midi::Mapping{status:0xb0,key:3,target:"Speed master".into(),scene:0},
+        midi::Mapping{status:0x90,key:36,target:"FX: Flame".into(),scene:0},
+        midi::Mapping{status:0x90,key:37,target:"Blind toggle".into(),scene:0},
+    ];
+
+    d.handle_midi_message(midi::Message::Control(0xb0,1,64),None);
+    assert!((d.show.scene(sid).unwrap().level-64./127.).abs()<1e-3);
+    d.handle_midi_message(midi::Message::Control(0xb0,2,32),None);
+    assert!((d.show.groups[0].level-32./127.).abs()<1e-3);
+    d.handle_midi_message(midi::Message::Control(0xb0,3,127),None);
+    assert!((d.speed_mult-4.0).abs()<1e-3);
+
+    d.fx_quant=desk::BeatQuant::Now;
+    d.handle_midi_message(midi::Message::Control(0x90,36,127),None);
+    assert_eq!(d.fx_triggers.len(),1);
+    let _=fid;
+    d.handle_midi_message(midi::Message::Control(0x90,37,127),None);
+    assert!(d.blind);
+}

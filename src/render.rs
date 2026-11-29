@@ -59,6 +59,14 @@ impl Camera {
     pub fn zoom(&mut self, delta: f32, s: &Stage) {
         self.distance = (self.distance * (-delta * 0.002).exp()).clamp(0.5, 80. * scale(s));
     }
+    /// Frames the bounding box `[lo, hi]` cleanly in view for fixture inspection.
+    pub fn focus_bounds(&mut self, lo: V, hi: V, s: &Stage) {
+        let center = (lo + hi) * 0.5;
+        let span = (hi - lo).len().max(0.8);
+        self.target = center;
+        self.distance = (span * 1.85).clamp(1.8, 36.0 * scale(s));
+        self.preset = 0;
+    }
 }
 fn scale(s: &Stage) -> f32 { 1f32.max(s.width / 14.).max(s.depth / 10.).max(s.rig / 7.) }
 
@@ -119,7 +127,7 @@ struct Surface {
     receiver: Option<Solid>,
     gpu_verts: Option<Vec<GpuVertex>>,
     gpu_arts: Option<Vec<GpuArtQuad>>,
-    gpu_emissive: f32,
+    gpu_mat: f32,
     pick_boxes: Vec<(u32, V, V)>,
 }
 
@@ -186,7 +194,7 @@ impl Surface {
             receiver: None,
             gpu_verts: Some(Vec::with_capacity(4096)),
             gpu_arts: Some(Vec::new()),
-            gpu_emissive: 0.0,
+            gpu_mat: 0.0,
             pick_boxes: Vec::new(),
         }
     }
@@ -202,10 +210,21 @@ impl Surface {
             let n = (b - a).cross(c - a).unit();
             let normal = [n.x, n.y, n.z];
             let color = [col[0] as f32 / 255., col[1] as f32 / 255., col[2] as f32 / 255.];
-            let emissive = self.gpu_emissive;
-            verts.push(GpuVertex { pos: [a.x, a.y, a.z], normal, color, emissive });
-            verts.push(GpuVertex { pos: [b.x, b.y, b.z], normal, color, emissive });
-            verts.push(GpuVertex { pos: [c.x, c.y, c.z], normal, color, emissive });
+            let mat = self.gpu_mat;
+            verts.push(GpuVertex { pos: [a.x, a.y, a.z], normal, color, mat });
+            verts.push(GpuVertex { pos: [b.x, b.y, b.z], normal, color, mat });
+            verts.push(GpuVertex { pos: [c.x, c.y, c.z], normal, color, mat });
+        }
+    }
+
+    #[inline]
+    fn push_gpu_tri_smooth(&mut self, a: V, b: V, c: V, na: V, nb: V, nc: V, col: [u8; 3]) {
+        if let Some(verts) = &mut self.gpu_verts {
+            let color = [col[0] as f32 / 255., col[1] as f32 / 255., col[2] as f32 / 255.];
+            let mat = self.gpu_mat;
+            verts.push(GpuVertex { pos: [a.x, a.y, a.z], normal: [na.x, na.y, na.z], color, mat });
+            verts.push(GpuVertex { pos: [b.x, b.y, b.z], normal: [nb.x, nb.y, nb.z], color, mat });
+            verts.push(GpuVertex { pos: [c.x, c.y, c.z], normal: [nc.x, nc.y, nc.z], color, mat });
         }
     }
 
@@ -221,7 +240,7 @@ impl Surface {
             receiver: None,
             gpu_verts: None,
             gpu_arts: None,
-            gpu_emissive: 0.0,
+            gpu_mat: 0.0,
             pick_boxes: Vec::new(),
         };
         let render_rows = |y_start: usize, px_slice: &mut [Color32], depth_slice: &mut [f32]| {
@@ -420,8 +439,9 @@ impl Surface {
             let mut n0 = ring(0);
             for i in 0..6 {
                 let n1 = ring(i + 1);
-                self.push_gpu_tri(a + n0 * rad, a + n1 * rad, b + n1 * rad, col);
-                self.push_gpu_tri(a + n0 * rad, b + n1 * rad, b + n0 * rad, col);
+                let (p0, p1, p2, p3) = (a + n0 * rad, a + n1 * rad, b + n1 * rad, b + n0 * rad);
+                self.push_gpu_tri_smooth(p0, p1, p2, n0, n1, n1, col);
+                self.push_gpu_tri_smooth(p0, p2, p3, n0, n1, n0, col);
                 n0 = n1;
             }
             return;
@@ -494,7 +514,9 @@ impl Surface {
     }
 
     fn tube(&mut self, a: V, b: V, ra: f32, rb: f32, color: [u8; 3], cap: [u8; 3], id: u32, n: usize) {
-        let axis = (b - a).unit();
+        let len = (b - a).len().max(1e-4);
+        let axis = (b - a) * (1.0 / len);
+        let slope = (ra - rb) / len;
         let u = axis.cross(if axis.y.abs() > 0.9 { v(1., 0., 0.) } else { v(0., 1., 0.) }).unit();
         let w = axis.cross(u);
         let ring = |i: usize| { let t = i as f32 * TAU / n as f32; u * t.cos() + w * t.sin() };
@@ -503,8 +525,16 @@ impl Surface {
         let mut n0 = ring(0);
         for i in 0..n {
             let n1 = ring(i + 1);
-            let side_col = self.surface_shade(color, n0 + n1);
-            self.quad_culled([a + n0 * ra, a + n1 * ra, b + n1 * rb, b + n0 * rb], side_col, id);
+            if self.gpu_verts.is_some() {
+                let sn0 = (n0 + axis * slope).unit();
+                let sn1 = (n1 + axis * slope).unit();
+                let (p0, p1, p2, p3) = (a + n0 * ra, a + n1 * ra, b + n1 * rb, b + n0 * rb);
+                self.push_gpu_tri_smooth(p0, p1, p2, sn0, sn1, sn1, color);
+                self.push_gpu_tri_smooth(p0, p2, p3, sn0, sn1, sn0, color);
+            } else {
+                let side_col = self.surface_shade(color, n0 + n1);
+                self.quad_culled([a + n0 * ra, a + n1 * ra, b + n1 * rb, b + n0 * rb], side_col, id);
+            }
             self.tri_culled(b, b + n0 * rb, b + n1 * rb, cap_col, id);
             self.tri_culled(a, a + n1 * ra, a + n0 * ra, bot_col, id);
             n0 = n1;
@@ -512,15 +542,25 @@ impl Surface {
     }
 
     fn tube_open(&mut self, a: V, b: V, ra: f32, rb: f32, color: [u8; 3], id: u32, n: usize) {
-        let axis = (b - a).unit();
+        let len = (b - a).len().max(1e-4);
+        let axis = (b - a) * (1.0 / len);
+        let slope = (ra - rb) / len;
         let u = axis.cross(if axis.y.abs() > 0.9 { v(1., 0., 0.) } else { v(0., 1., 0.) }).unit();
         let w = axis.cross(u);
         let ring = |i: usize| { let t = i as f32 * TAU / n as f32; u * t.cos() + w * t.sin() };
         let mut n0 = ring(0);
         for i in 0..n {
             let n1 = ring(i + 1);
-            let side_col = self.surface_shade(color, n0 + n1);
-            self.quad_culled([a + n0 * ra, a + n1 * ra, b + n1 * rb, b + n0 * rb], side_col, id);
+            if self.gpu_verts.is_some() {
+                let sn0 = (n0 + axis * slope).unit();
+                let sn1 = (n1 + axis * slope).unit();
+                let (p0, p1, p2, p3) = (a + n0 * ra, a + n1 * ra, b + n1 * rb, b + n0 * rb);
+                self.push_gpu_tri_smooth(p0, p1, p2, sn0, sn1, sn1, color);
+                self.push_gpu_tri_smooth(p0, p2, p3, sn0, sn1, sn0, color);
+            } else {
+                let side_col = self.surface_shade(color, n0 + n1);
+                self.quad_culled([a + n0 * ra, a + n1 * ra, b + n1 * rb, b + n0 * rb], side_col, id);
+            }
             n0 = n1;
         }
     }
@@ -538,6 +578,8 @@ impl Surface {
     }
 
     fn truss(&mut self, a: V, b: V, section: f32, rails: usize, col: [u8; 3], id: u32) {
+        let prev_mat = self.gpu_mat;
+        if self.gpu_verts.is_some() { self.gpu_mat = 0.4; }
         let axis = (b - a).unit();
         let u = axis.cross(if axis.y.abs() > 0.9 { v(0., 0., 1.) } else { v(0., 1., 0.) }).unit() * section * 0.5;
         let w = axis.cross(u);
@@ -558,14 +600,19 @@ impl Surface {
                 self.rod(a + (b - a) * s + corners[m], a + (b - a) * t + corners[n_idx], 0.014, shade(col, 0.85), id);
             }
         }
+        self.gpu_mat = prev_mat;
     }
 
     fn art(&mut self, origin: V, right: V, down: V, img: &Artwork, brightness: f32, id: u32) {
-        if let Some(d) = &mut self.drawing { d.art(origin, right, down, img, brightness); return; }
+        self.art_shaped(origin, right, down, img, brightness, id, crate::stage_tools::LedShape::Rectangle);
+    }
+
+    fn art_shaped(&mut self, origin: V, right: V, down: V, img: &Artwork, brightness: f32, id: u32, shape: crate::stage_tools::LedShape) {
+        if let Some(d) = &mut self.drawing { d.art_shaped(origin, right, down, img, brightness, shape); return; }
         if let Some(arts) = &mut self.gpu_arts {
             let mut rgb = Vec::with_capacity(img.rgb.len() * 3);
             for p in &img.rgb { rgb.extend_from_slice(p); }
-            arts.push(GpuArtQuad { origin, right, down, brightness, width: img.width, height: img.height, rgb });
+            arts.push(GpuArtQuad { origin, right, down, brightness, width: img.width, height: img.height, rgb, shape });
             return;
         }
         let pj = self.pj;
@@ -602,7 +649,7 @@ impl Surface {
                 if t > 0.1 && t < self.depth[at] + 0.001 {
                     let u = eo_u + ru * t;
                     let w = eo_v + rv * t;
-                    if (0.0..=1.).contains(&u) && (0.0..=1.).contains(&w) {
+                    if (0.0..=1.).contains(&u) && (0.0..=1.).contains(&w) && shape.contains_uv(u, w) {
                         self.depth[at] = t;
                         self.ids[at] = id;
                         let [r, g, b] = shade(img.at(u, w), brightness);
@@ -644,37 +691,110 @@ impl Surface {
             }
             "LED wall" | "LED floor" => {
                 let floor = o.kind == "LED floor";
-                self.box3(p, s, r, [23, 21, 41], id);
-                let pt = |x: f32, y: f32| if floor { tr(v(x * s.x, s.y / 2. + 0.005, -y * s.z)) } else { tr(v(x * s.x, y * s.y, s.z / 2. + 0.025)) };
-                let top_left = pt(-0.495, 0.495);
-                let right = pt(0.495, 0.495) - top_left;
-                let down = pt(-0.495, -0.495) - top_left;
-                match o.surface.content {
-                    Content::Off => return,
-                    Content::Solid => {
-                        if self.gpu_verts.is_some() { self.gpu_emissive = 1.0; }
-                        self.quad([top_left, top_left + right, top_left + right + down, top_left + down], shade(c, o.surface.brightness), id);
-                        self.gpu_emissive = 0.0;
-                    }
-                    Content::Image => if let Some(art) = &o.surface.artwork { self.art(top_left, right, down, art, o.surface.brightness, id); },
-                    Content::Animated => {
-                        if let Some(buf) = led_buf {
-                            fill_led_visual(buf, time, c);
-                            self.art(top_left, right, down, buf, o.surface.brightness, id);
-                        } else {
-                            self.art(top_left, right, down, &led_visual(time, c), o.surface.brightness, id);
+                let shape = o.surface.led_shape;
+                if shape.is_rectangle() {
+                    self.box3(p, s, r, [23, 21, 41], id);
+                    let pt = |x: f32, y: f32| if floor { tr(v(x * s.x, s.y / 2. + 0.005, -y * s.z)) } else { tr(v(x * s.x, y * s.y, s.z / 2. + 0.025)) };
+                    let top_left = pt(-0.495, 0.495);
+                    let right = pt(0.495, 0.495) - top_left;
+                    let down = pt(-0.495, -0.495) - top_left;
+                    match o.surface.content {
+                        Content::Off => return,
+                        Content::Solid => {
+                            if self.gpu_verts.is_some() { self.gpu_mat = 1.0; }
+                            self.quad([top_left, top_left + right, top_left + right + down, top_left + down], shade(c, o.surface.brightness), id);
+                            self.gpu_mat = 0.0;
+                        }
+                        Content::Image => if let Some(art) = &o.surface.artwork { self.art(top_left, right, down, art, o.surface.brightness, id); },
+                        Content::Animated => {
+                            if let Some(buf) = led_buf {
+                                fill_led_visual(buf, time, c);
+                                self.art(top_left, right, down, buf, o.surface.brightness, id);
+                            } else {
+                                self.art(top_left, right, down, &led_visual(time, c), o.surface.brightness, id);
+                            }
                         }
                     }
-                }
-                if let Some(grid) = o.surface.led {
-                    let seam = shade(c, 0.12 * o.surface.brightness);
-                    for col in 1..grid.cols {
-                        let edge = top_left + right * (f32::from(col) / f32::from(grid.cols));
-                        self.rod(edge, edge + down, 0.004, seam, id);
+                    if let Some(grid) = o.surface.led {
+                        let seam = shade(c, 0.12 * o.surface.brightness);
+                        for col in 1..grid.cols {
+                            let edge = top_left + right * (f32::from(col) / f32::from(grid.cols));
+                            self.rod(edge, edge + down, 0.004, seam, id);
+                        }
+                        for row in 1..grid.rows {
+                            let edge = top_left + down * (f32::from(row) / f32::from(grid.rows));
+                            self.rod(edge, edge + right, 0.004, seam, id);
+                        }
                     }
-                    for row in 1..grid.rows {
-                        let edge = top_left + down * (f32::from(row) / f32::from(grid.rows));
-                        self.rod(edge, edge + right, 0.004, seam, id);
+                } else {
+                    let chassis = [23, 21, 41];
+                    let thick = if floor { s.y } else { s.z };
+                    let z_back = -thick * 0.5;
+                    let z_front = thick * 0.5;
+                    let z_face = if floor { thick * 0.5 + 0.005 } else { thick * 0.5 + 0.025 };
+                    let map = |x: f32, y: f32, d: f32| {
+                        if floor { tr(v(x * s.x, d, -y * s.z)) } else { tr(v(x * s.x, y * s.y, d)) }
+                    };
+                    let outline = shape.outline();
+                    let tris = shape.triangles();
+                    let front_pts: Vec<V> = outline.iter().map(|&[x, y]| map(x, y, z_front)).collect();
+                    let back_pts: Vec<V> = outline.iter().map(|&[x, y]| map(x, y, z_back)).collect();
+                    for &[i0, i1, i2] in &tris {
+                        let fn_vec = (front_pts[i1] - front_pts[i0]).cross(front_pts[i2] - front_pts[i0]);
+                        self.tri_culled(front_pts[i0], front_pts[i1], front_pts[i2], self.surface_shade(chassis, fn_vec), id);
+                        let bn_vec = (back_pts[i2] - back_pts[i0]).cross(back_pts[i1] - back_pts[i0]);
+                        self.tri_culled(back_pts[i0], back_pts[i2], back_pts[i1], self.surface_shade(chassis, bn_vec), id);
+                    }
+                    let n = outline.len();
+                    for i in 0..n {
+                        let j = (i + 1) % n;
+                        let quad = [front_pts[i], back_pts[i], back_pts[j], front_pts[j]];
+                        let sn = (quad[1] - quad[0]).cross(quad[2] - quad[0]);
+                        self.quad_culled(quad, self.surface_shade(chassis, sn), id);
+                    }
+
+                    let top_left = map(-0.485, 0.485, z_face);
+                    let right = map(0.485, 0.485, z_face) - top_left;
+                    let down = map(-0.485, -0.485, z_face) - top_left;
+                    match o.surface.content {
+                        Content::Off => return,
+                        Content::Solid => {
+                            if self.gpu_verts.is_some() { self.gpu_mat = 1.0; }
+                            let solid_col = shade(c, o.surface.brightness);
+                            for &[i0, i1, i2] in &tris {
+                                let a = map(outline[i0][0] * 0.97, outline[i0][1] * 0.97, z_face);
+                                let b = map(outline[i1][0] * 0.97, outline[i1][1] * 0.97, z_face);
+                                let d = map(outline[i2][0] * 0.97, outline[i2][1] * 0.97, z_face);
+                                self.tri(a, b, d, solid_col, id);
+                            }
+                            self.gpu_mat = 0.0;
+                        }
+                        Content::Image => if let Some(art) = &o.surface.artwork {
+                            self.art_shaped(top_left, right, down, art, o.surface.brightness, id, shape);
+                        },
+                        Content::Animated => {
+                            if let Some(buf) = led_buf {
+                                fill_led_visual(buf, time, c);
+                                self.art_shaped(top_left, right, down, buf, o.surface.brightness, id, shape);
+                            } else {
+                                self.art_shaped(top_left, right, down, &led_visual(time, c), o.surface.brightness, id, shape);
+                            }
+                        }
+                    }
+                    if let Some(grid) = o.surface.led {
+                        let seam = shade(c, 0.12 * o.surface.brightness);
+                        for col in 1..grid.cols {
+                            let lx = f32::from(col) / f32::from(grid.cols) - 0.5;
+                            for (y0, y1) in shape.clip_vertical(lx) {
+                                self.rod(map(lx * 0.97, y0 * 0.97, z_face + 0.002), map(lx * 0.97, y1 * 0.97, z_face + 0.002), 0.004, seam, id);
+                            }
+                        }
+                        for row in 1..grid.rows {
+                            let ly = 0.5 - f32::from(row) / f32::from(grid.rows);
+                            for (x0, x1) in shape.clip_horizontal(ly) {
+                                self.rod(map(x0 * 0.97, ly * 0.97, z_face + 0.002), map(x1 * 0.97, ly * 0.97, z_face + 0.002), 0.004, seam, id);
+                            }
+                        }
                     }
                 }
             }
@@ -885,7 +1005,7 @@ impl Surface {
         self.solids.clone_from(&base.solids);
         self.gpu_verts = None;
         self.gpu_arts = None;
-        self.gpu_emissive = 0.0;
+        self.gpu_mat = 0.0;
         self.pick_boxes.clear();
     }
 }
@@ -1050,7 +1170,7 @@ impl StageCache {
             receiver: None,
             gpu_verts: None,
             gpu_arts: None,
-            gpu_emissive: 0.0,
+            gpu_mat: 0.0,
             pick_boxes: Vec::new(),
         };
         r.reset_from(base);
@@ -1111,6 +1231,7 @@ impl StageCache {
             width: a.width,
             height: a.height,
             rgb: a.rgb.clone(),
+            shape: a.shape,
         }).collect::<Vec<_>>();
         arts.extend(r.gpu_arts.take().unwrap_or_default());
         let mut pick_boxes = st.pick_boxes.clone();
@@ -1211,7 +1332,11 @@ fn lighting(
         let is_effect = meta.and_then(|m| m.get(f.profile)).map_or_else(|| pf.is_effect(), |m| m.is_effect);
         if is_effect {
             let on = if pf.shutter_lit(l.strobe, time) { l.dim.clamp(0., 1.) } else { 0. };
-            r.box3(f.pos, v(0.46, 0.26, 0.38), f.rot, [50, 52, 62], f.id);
+            if r.drawing.is_some() {
+                r.box3(f.pos, v(0.46, 0.26, 0.38), f.rot, [50, 52, 62], f.id);
+            } else {
+                r.effect_body(pf.kind.as_str(), f.pos, f.rot, l.rgb, on > 0.004, f.id);
+            }
             if on > 0.004 {
                 effect(
                     r,
@@ -1274,24 +1399,42 @@ fn lighting(
         let emitted = col.iter().copied().max().unwrap_or(0) as f32 / 255.;
         let lens_color = shade(col, if core { 2.2 } else { 1.5 }).map(|x| x.max(24));
 
-        r.fixture_body(&FixtureBody { shape, body, pos: f.pos, rot: f.rot, head, dir, right, lens: lens_color, cells, id: f.id, lit: emitted > 0.03 });
+        r.fixture_body(&FixtureBody { shape, body, pos: f.pos, rot: f.rot, head, dir, right, lens: lens_color, cells, id: f.id, lit: emitted > 0.03, fx: l.fx, time });
         if emitted <= 0.01 { continue; }
 
-        // Add subtle lens bloom glow when lit round-lens fixture faces camera.
-        if !is_gpu && r.drawing.is_none() && emitted > 0.03 && matches!(shape, Shape::Mover { .. } | Shape::Par | Shape::Can) {
-            if (r.pj.eye - origin).dot(dir) > 0.0 {
-                if let Some(pt) = r.pj.project(origin) {
-                    let radius_px = (body.lens * r.pj.focal / pt.z * 2.8).clamp(3.0, 38.0);
-                    let peak = col.into_iter().max().unwrap_or(1).max(1) as f32;
-                    let c_norm = col.map(|c| c as f32 / peak);
-                    glows.push(LensGlow {
-                        cx: pt.x,
-                        cy: pt.y,
-                        z: pt.z,
-                        radius_px,
-                        color: c_norm,
-                        energy: emitted * if core { 0.48 } else { 0.28 },
-                    });
+        // Add lens flare / glare when lit fixture faces camera
+        if emitted > 0.03 {
+            let to_eye = r.pj.eye - origin;
+            let dist_eye = to_eye.len().max(0.1);
+            let facing = (to_eye * (1.0 / dist_eye)).dot(dir);
+            if facing > 0.02 {
+                let peak = col.into_iter().max().unwrap_or(1).max(1) as f32;
+                let c_norm = col.map(|c| c as f32 / peak);
+                if is_gpu {
+                    if matches!(shape, Shape::Mover { .. } | Shape::Par | Shape::Can | Shape::Panel { .. } | Shape::Bar) {
+                        let glare = emitted * (0.18 + 0.92 * facing.powf(if core { 2.8 } else { 1.5 })) * if core { 1.35 } else { 0.78 };
+                        gpu_sprites.push(GpuSprite {
+                            pos: origin + dir * 0.016,
+                            radius: (body.lens * if core { 5.2 } else { 3.6 }).clamp(0.16, 0.90),
+                            color: c_norm,
+                            alpha: glare,
+                            additive: true,
+                            kind: 3,
+                            seed: (f.id % 97) as f32 * 0.31,
+                        });
+                    }
+                } else if r.drawing.is_none() && matches!(shape, Shape::Mover { .. } | Shape::Par | Shape::Can) {
+                    if let Some(pt) = r.pj.project(origin) {
+                        let radius_px = (body.lens * r.pj.focal / pt.z * 2.8).clamp(3.0, 38.0);
+                        glows.push(LensGlow {
+                            cx: pt.x,
+                            cy: pt.y,
+                            z: pt.z,
+                            radius_px,
+                            color: c_norm,
+                            energy: emitted * if core { 0.48 } else { 0.28 },
+                        });
+                    }
                 }
             }
         }
@@ -1709,12 +1852,21 @@ struct FixtureBody<'a> {
     cells: usize,
     id: u32,
     lit: bool,
+    fx: usize,
+    time: f32,
 }
-const SHELL: [u8; 3] = [44, 46, 56];
-const METAL: [u8; 3] = [78, 81, 94];
-const BEZEL: [u8; 3] = [24, 25, 30];
+const SHELL: [u8; 3] = [40, 42, 52];
+const METAL: [u8; 3] = [84, 88, 102];
+const BEZEL: [u8; 3] = [20, 22, 27];
+const UNLIT_GLASS: [u8; 3] = [18, 26, 40];
 
 impl Surface {
+    fn set_mat(&mut self, mat: f32) -> f32 {
+        let prev = self.gpu_mat;
+        if self.gpu_verts.is_some() { self.gpu_mat = mat; }
+        prev
+    }
+
     /// A box with its own axes: `a` and `b` are unit axes (the third follows), `h` the half sizes along them.
     fn frame_box(&mut self, c: V, a: V, b: V, h: V, col: [u8; 3], id: u32) {
         let w = a.cross(b);
@@ -1729,10 +1881,10 @@ impl Surface {
         }
     }
 
-    fn lit_panel(&mut self, c: V, a: V, b: V, h: V, col: [u8; 3], id: u32, lit: bool) {
-        if lit && self.gpu_verts.is_some() { self.gpu_emissive = 1.0; }
-        self.frame_box(c, a, b, h, col, id);
-        self.gpu_emissive = 0.0;
+    fn lit_panel_mat(&mut self, c: V, a: V, b: V, h: V, col: [u8; 3], id: u32, lit: bool, em: f32) {
+        let prev = self.set_mat(if lit { em } else { 0.6 });
+        self.frame_box(c, a, b, h, if lit { col } else { UNLIT_GLASS }, id);
+        self.gpu_mat = prev;
     }
 
     /// A flat round lens or LED facing `dir` at `c`.
@@ -1744,15 +1896,73 @@ impl Surface {
         }
     }
 
-    fn lit_disc(&mut self, c: V, dir: V, radius: f32, col: [u8; 3], id: u32, n: usize, lit: bool) {
-        if lit && self.gpu_verts.is_some() { self.gpu_emissive = 1.0; }
-        self.disc(c, dir, radius, col, id, n);
-        self.gpu_emissive = 0.0;
+    fn lit_disc_mat(&mut self, c: V, dir: V, radius: f32, col: [u8; 3], id: u32, n: usize, lit: bool, em: f32) {
+        let prev = self.set_mat(if lit { em } else { 0.6 });
+        self.disc(c, dir, radius, if lit { col } else { UNLIT_GLASS }, id, n);
+        self.gpu_mat = prev;
+    }
+
+    /// Detailed touring FX unit housings (lasers, flames, CO2 jets, sparkulars, foggers).
+    fn effect_body(&mut self, kind: &str, pos: V, rot: V, rgb: [u8; 3], active: bool, id: u32) {
+        let up = v(0., 1., 0.).rotate(rot);
+        let right = v(1., 0., 0.).rotate(rot);
+        let front = v(0., 0., 1.).rotate(rot);
+        let prev = self.gpu_mat;
+        match kind {
+            "Laser" => {
+                self.set_mat(0.2);
+                self.box3(pos, v(0.42, 0.18, 0.34), rot, [28, 30, 38], id);
+                self.set_mat(0.4);
+                self.frame_box(pos + up * 0.12, right, up, v(0.24, 0.012, 0.03), METAL, id);
+                for s in [-1., 1.] {
+                    self.frame_box(pos + up * 0.06 + right * (s * 0.22), right, up, v(0.01, 0.07, 0.03), METAL, id);
+                }
+                self.set_mat(0.6);
+                self.frame_box(pos + front * 0.172, right, up, v(0.11, 0.045, 0.006), [12, 16, 20], id);
+                let dot_col = if active { if rgb == [255; 3] { [40, 255, 100] } else { rgb } } else { [35, 95, 50] };
+                self.set_mat(if active { 2.0 } else { 0.6 });
+                self.frame_box(pos + front * 0.174 + right * 0.15, right, up, v(0.012, 0.012, 0.004), dot_col, id);
+            }
+            "Flame machine" => {
+                self.set_mat(0.2);
+                self.box3(pos - up * 0.02, v(0.38, 0.24, 0.38), rot, [34, 35, 42], id);
+                self.set_mat(0.4);
+                self.tube(pos + up * 0.10, pos + up * 0.22, 0.065, 0.050, [146, 112, 62], [180, 140, 75], id, 12);
+                for s in [-1., 1.] {
+                    self.rod(pos + up * 0.10 + right * (s * 0.13), pos + up * 0.24 + right * (s * 0.13), 0.010, METAL, id);
+                }
+                self.set_mat(if active { 2.2 } else { 1.1 });
+                self.box3(pos + front * 0.192, v(0.04, 0.025, 0.008), rot, if active { [255, 110, 25] } else { [220, 140, 30] }, id);
+            }
+            "CO2 jet" => {
+                self.set_mat(0.2);
+                self.box3(pos - up * 0.03, v(0.26, 0.14, 0.28), rot, [32, 34, 42], id);
+                self.set_mat(0.4);
+                self.tube(pos + up * 0.04, pos + up * 0.26, 0.052, 0.068, METAL, [130, 142, 158], id, 12);
+                self.tube_open(pos + up * 0.04, pos + up * 0.09, 0.072, 0.072, [160, 128, 68], id, 10);
+            }
+            "Spark machine" => {
+                self.set_mat(0.2);
+                self.box3(pos - up * 0.02, v(0.28, 0.24, 0.28), rot, [36, 38, 46], id);
+                self.set_mat(0.4);
+                self.tube(pos + up * 0.10, pos + up * 0.15, 0.065, 0.072, METAL, [155, 160, 170], id, 12);
+                self.set_mat(if active { 2.0 } else { 0.6 });
+                self.box3(pos + front * 0.142, v(0.06, 0.024, 0.006), rot, if active { [255, 200, 60] } else { [60, 90, 110] }, id);
+            }
+            _ => {
+                self.set_mat(0.2);
+                self.box3(pos, v(0.42, 0.24, 0.34), rot, [46, 48, 58], id);
+                self.set_mat(0.4);
+                self.tube(pos + front * 0.17, pos + front * 0.24, 0.05, 0.075, METAL, [90, 95, 108], id, 10);
+            }
+        }
+        self.gpu_mat = prev;
     }
 
     /// U-shaped hanging bracket from the clamp point down to the tilt pivots either side of the head, plus the clamp.
     fn bracket(&mut self, pos: V, head: V, up: V, right: V, half_width: f32, id: u32, lod: u8) {
-        let pivot_segs = if lod >= 2 { 10 } else { 6 };
+        let prev_mat = self.set_mat(0.4);
+        let pivot_segs = if lod >= 2 { 12 } else { 6 };
         for s in [-1., 1.] {
             let off = right * (s * (half_width + 0.02));
             let c = (pos + head) * 0.5 + off;
@@ -1767,10 +1977,11 @@ impl Surface {
         if lod >= 2 {
             self.tube(pos + up * 0.075, pos + up * 0.105, 0.016, 0.016, METAL, METAL, id, 8);
         }
+        self.gpu_mat = prev_mat;
     }
 
     fn fixture_body(&mut self, f: &FixtureBody) {
-        let FixtureBody { shape, body: b, pos, rot, head, dir, right, lens, id, lit, .. } = *f;
+        let FixtureBody { shape, body: b, pos, rot, head, dir, right, lens, id, lit, fx, time, .. } = *f;
         let lod = if self.drawing.is_some() {
             2u8
         } else {
@@ -1783,9 +1994,10 @@ impl Surface {
             let half_h = self.pj.h as f32 * 0.5 * inv_f + bound_r;
             if d.dot(self.pj.right).abs() > half_w || d.dot(self.pj.up).abs() > half_h { return; }
             let px_r = b.head_radius * self.pj.focal / z.max(0.2);
-            if px_r >= 15.0 { 2 } else if px_r >= 7.0 { 1 } else { 0 }
+            if px_r >= 14.0 { 2 } else if px_r >= 6.5 { 1 } else { 0 }
         };
 
+        let prev_mat = self.set_mat(0.2);
         let up = v(0., 1., 0.).rotate(rot);
         let len = b.length;
         let r = b.head_radius;
@@ -1794,67 +2006,94 @@ impl Surface {
             (u, dir.cross(u))
         };
         let glow = lens.map(|x| (x as u16 * 5 / 4).min(255) as u8);
-        let head_segs = match lod { 2 => 16, 1 => 10, _ => 6 };
+        let head_segs = match lod { 2 => 20, 1 => 12, _ => 8 };
 
         match shape {
             Shape::Mover { wash, beam } => {
                 let base = b.base;
-                // Base with a lighter top plate, a status display and carry handles.
+                // Omega truss clamps on base top + sculpted touring base + glowing OLED display
+                self.set_mat(0.2);
                 self.box3(pos - up * (base.y * 0.55), v(base.x, base.y * 0.9, base.z), rot, SHELL, id);
                 if lod >= 1 {
+                    self.set_mat(0.4);
                     self.box3(pos - up * (base.y * 0.06), v(base.x * 0.9, base.y * 0.12, base.z * 0.9), rot, METAL, id);
+                    let side = v(1., 0., 0.).rotate(rot);
+                    for s in [-1., 1.] {
+                        self.box3(pos + up * 0.022 + side * (s * base.x * 0.27), v(0.038, 0.044, 0.042), rot, METAL, id);
+                    }
+                    let front = v(0., 0., 1.).rotate(rot);
+                    self.set_mat(0.6);
+                    self.box3(pos - up * (base.y * 0.55) + front * (base.z * 0.5 + 0.003), v(base.x * 0.40, base.y * 0.52, 0.006), rot, [14, 16, 22], id);
+                    self.set_mat(1.45);
+                    self.box3(pos - up * (base.y * 0.55) + front * (base.z * 0.5 + 0.007) - side * (base.x * 0.05), v(base.x * 0.21, base.y * 0.28, 0.004), rot, [58, 175, 250], id);
+                    self.set_mat(1.65);
+                    self.box3(pos - up * (base.y * 0.55) + front * (base.z * 0.5 + 0.007) + side * (base.x * 0.11), v(base.x * 0.04, base.y * 0.10, 0.004), rot, [245, 165, 36], id);
                 }
                 if lod >= 2 {
-                    let front = v(0., 0., 1.).rotate(rot);
                     let side = v(1., 0., 0.).rotate(rot);
-                    self.box3(pos - up * (base.y * 0.55) + front * (base.z * 0.5 + 0.003), v(base.x * 0.38, base.y * 0.5, 0.006), rot, [16, 19, 24], id);
-                    self.box3(pos - up * (base.y * 0.55) + front * (base.z * 0.5 + 0.007) - side * (base.x * 0.05), v(base.x * 0.2, base.y * 0.26, 0.004), rot, [60, 150, 235], id);
+                    self.set_mat(0.4);
                     for s in [-1., 1.] {
                         self.box3(pos - up * (base.y * 0.5) + side * (s * (base.x * 0.5 + 0.012)), v(0.016, base.y * 0.35, base.z * 0.45), rot, METAL, id);
                     }
                 }
-                // Pan bearing, yoke crossbar and two arms down to the tilt hubs.
+                // Pan bearing, yoke crossbar and dual arms down to machined tilt hubs.
                 let under = pos - up * base.y;
                 if lod >= 1 {
-                    self.tube_open(under, under - up * 0.022, base.x * 0.2, base.x * 0.22, METAL, id, if lod >= 2 { 14 } else { 8 });
+                    self.set_mat(0.4);
+                    self.tube_open(under, under - up * 0.022, base.x * 0.2, base.x * 0.22, METAL, id, if lod >= 2 { 16 } else { 8 });
                 }
                 let bar = under - up * 0.04;
+                self.set_mat(0.2);
                 self.frame_box(bar, right, up, v(r + 0.065, 0.018, r * 0.55), SHELL, id);
                 for s in [-1., 1.] {
                     let off = right * (s * (r + 0.045));
                     let top = bar + off;
                     let pivot = head + off;
                     let h = (top - pivot).len() * 0.5 + 0.03;
+                    self.set_mat(0.2);
                     self.frame_box((top + pivot) * 0.5 - up * 0.015, right, up, v(0.017, h, r * 0.6), SHELL, id);
                     if lod >= 1 {
-                        self.tube(head + right * (s * (r + 0.004)), head + right * (s * (r + 0.03)), 0.045, 0.045, METAL, [104, 108, 122], id, if lod >= 2 { 14 } else { 8 });
+                        self.set_mat(0.4);
+                        self.tube(head + right * (s * (r + 0.004)), head + right * (s * (r + 0.03)), 0.045, 0.045, METAL, [104, 108, 122], id, if lod >= 2 { 16 } else { 8 });
                     }
                 }
-                // Head: rounded back, body, cooling band, front bezel and lens.
+                // Head: rear cooling fins, satin optical barrel, focus/zoom collar, front bezel.
                 if lod == 0 {
+                    self.set_mat(0.2);
                     self.tube(head - dir * (len * 0.45), head + dir * (len * 0.5), r * 0.82, r * 1.02, SHELL, BEZEL, id, head_segs);
                 } else {
+                    self.set_mat(0.2);
                     self.tube(head - dir * (len * 0.5), head - dir * (len * 0.22), r * 0.55, r * 0.96, SHELL, SHELL, id, head_segs);
                     self.tube_open(head - dir * (len * 0.22), head + dir * (len * 0.32), r * 0.96, r, SHELL, id, head_segs);
                     if lod >= 2 {
-                        self.tube_open(head - dir * (len * 0.05), head + dir * (len * 0.05), r * 1.03, r * 1.03, [32, 33, 40], id, head_segs);
+                        self.set_mat(0.4);
+                        for k in 0..3 {
+                            let z = -len * 0.20 + k as f32 * 0.024;
+                            self.tube_open(head + dir * z, head + dir * (z + 0.012), r * 1.02, r * 1.02, [46, 48, 56], id, head_segs);
+                        }
+                        self.set_mat(0.2);
+                        self.tube_open(head + dir * (len * 0.04), head + dir * (len * 0.12), r * 1.02, r * 1.02, [30, 32, 40], id, head_segs);
                     }
+                    self.set_mat(0.6);
                     self.tube(head + dir * (len * 0.32), head + dir * (len * 0.5), r * 1.0, r * 1.04, BEZEL, BEZEL, id, head_segs);
+                    self.tube_open(head + dir * (len * 0.45), head + dir * (len * 0.502), b.lens * 1.02, r * 1.01, [14, 15, 20], id, head_segs);
                 }
                 let face = head + dir * (len * 0.5 + 0.001);
                 if lod == 0 {
-                    self.lit_disc(face + dir * 0.001, dir, b.lens, glow, id, 6, lit);
+                    self.lit_disc_mat(face + dir * 0.001, dir, b.lens, glow, id, 8, lit, 2.2);
                 } else if wash {
-                    self.disc(face, dir, b.lens, [30, 32, 38], id, head_segs);
+                    self.set_mat(0.6);
+                    self.disc(face, dir, b.lens, [24, 26, 32], id, head_segs);
                     let cell_segs = if lod >= 2 { 10 } else { 6 };
-                    self.lit_disc(face + dir * 0.002, dir, b.lens * 0.27, glow, id, cell_segs, lit);
+                    self.lit_disc_mat(face + dir * 0.002, dir, b.lens * 0.27, glow, id, cell_segs, lit, 2.4);
                     for k in 0..6 {
                         let a = k as f32 * TAU / 6.;
-                        self.lit_disc(face + dir * 0.002 + (u * a.cos() + w * a.sin()) * (b.lens * 0.62), dir, b.lens * 0.27, glow, id, cell_segs, lit);
+                        self.lit_disc_mat(face + dir * 0.002 + (u * a.cos() + w * a.sin()) * (b.lens * 0.62), dir, b.lens * 0.27, glow, id, cell_segs, lit, 2.4);
                     }
                 } else {
-                    self.lit_disc(face, dir, b.lens, lens, id, head_segs, lit);
-                    self.lit_disc(face + dir * 0.002, dir, b.lens * if beam { 0.38 } else { 0.55 }, glow, id, if lod >= 2 { 12 } else { 8 }, lit);
+                    self.lit_disc_mat(face, dir, b.lens, lens, id, head_segs, lit, 1.8);
+                    let hotspot = if lit { glow } else { [34, 46, 66] };
+                    self.lit_disc_mat(face + dir * 0.002, dir, b.lens * if beam { 0.38 } else { 0.55 }, hotspot, id, if lod >= 2 { 14 } else { 8 }, lit, if beam { 3.1 } else { 2.5 });
                 }
             }
             Shape::Par | Shape::Can => {
@@ -1863,35 +2102,54 @@ impl Surface {
                 let back = if can { front } else { 0.13 };
                 self.bracket(pos, head, up, right, r, id, lod);
                 if lod == 0 {
+                    self.set_mat(0.2);
                     self.tube(head - dir * back, head + dir * front, r * 0.94, r * 1.03, SHELL, BEZEL, id, head_segs);
                 } else {
+                    self.set_mat(0.2);
                     self.tube(head - dir * (back + 0.04), head - dir * back, r * 0.45, r * 0.92, SHELL, SHELL, id, head_segs);
                     if !can && lod >= 2 {
+                        self.set_mat(0.4);
                         for k in 0..4 {
                             let z = back - 0.012 - k as f32 * 0.022;
                             self.tube_open(head - dir * z, head - dir * (z - 0.01), r * 1.06, r * 1.06, METAL, id, head_segs);
                         }
                     }
+                    self.set_mat(0.2);
                     self.tube_open(head - dir * back, head + dir * (front - 0.014), r * 0.94, r, SHELL, id, head_segs);
+                    self.set_mat(0.6);
                     self.tube(head + dir * (front - 0.014), head + dir * front, r * 1.05, r * 1.03, BEZEL, BEZEL, id, head_segs);
                 }
                 let face = head + dir * (front + 0.001);
                 if can {
-                    self.frame_box(head + dir * (front - 0.004), u, dir, v(r * 1.12, 0.004, r * 1.12), [30, 30, 35], id);
-                    self.lit_disc(face + dir * 0.004, dir, b.lens, lens, id, head_segs, lit);
+                    self.set_mat(0.2);
+                    self.frame_box(head + dir * (front - 0.004), u, dir, v(r * 1.12, 0.004, r * 1.12), [26, 26, 32], id);
+                    if lod >= 1 && self.drawing.is_none() {
+                        // 4-leaf matte black barndoor flaps
+                        for (ax_side, ax_perp) in [(u, w), (w, u)] {
+                            for s in [-1., 1.] {
+                                let hinge = head + dir * (front + 0.002) + ax_side * (s * r * 1.02);
+                                let leaf_dir = (dir * 0.84 + ax_side * (s * 0.54)).unit();
+                                let leaf_norm = ax_perp.cross(leaf_dir).unit();
+                                self.frame_box(hinge + leaf_dir * (r * 0.45), ax_perp, leaf_dir, v(r * 0.95, r * 0.45, 0.003), [20, 21, 26], id);
+                                let _ = leaf_norm;
+                            }
+                        }
+                    }
+                    self.lit_disc_mat(face + dir * 0.004, dir, b.lens, lens, id, head_segs, lit, 1.8);
                     if lod >= 1 {
-                        self.lit_disc(face + dir * 0.006, dir, b.lens * 0.4, glow, id, if lod >= 2 { 12 } else { 8 }, lit);
+                        self.lit_disc_mat(face + dir * 0.006, dir, b.lens * 0.4, glow, id, if lod >= 2 { 12 } else { 8 }, lit, 2.7);
                     }
                 } else if lod == 0 {
-                    self.lit_disc(face + dir * 0.001, dir, b.lens * 0.9, glow, id, 6, lit);
+                    self.lit_disc_mat(face + dir * 0.001, dir, b.lens * 0.9, glow, id, 6, lit, 2.2);
                 } else {
-                    self.disc(face, dir, b.lens, [26, 28, 34], id, head_segs);
-                    self.lit_disc(face + dir * 0.002, dir, b.lens * 0.13, glow, id, 8, lit);
+                    self.set_mat(0.6);
+                    self.disc(face, dir, b.lens, [24, 26, 32], id, head_segs);
+                    self.lit_disc_mat(face + dir * 0.002, dir, b.lens * 0.13, glow, id, 8, lit, 2.4);
                     let rings: &[(f32, usize)] = if lod >= 2 { &[(0.42, 6), (0.8, 12)] } else { &[(0.62, 6)] };
                     for &(ring, count) in rings {
                         for k in 0..count {
                             let a = k as f32 * TAU / count as f32 + ring;
-                            self.lit_disc(face + dir * 0.002 + (u * a.cos() + w * a.sin()) * (b.lens * ring), dir, b.lens * if lod >= 2 { 0.12 } else { 0.17 }, glow, id, 6, lit);
+                            self.lit_disc_mat(face + dir * 0.002 + (u * a.cos() + w * a.sin()) * (b.lens * ring), dir, b.lens * if lod >= 2 { 0.12 } else { 0.17 }, glow, id, 6, lit, 2.4);
                         }
                     }
                 }
@@ -1902,35 +2160,49 @@ impl Surface {
                 let long = (x - dir * x.dot(dir)).unit();
                 let third = long.cross(dir).unit();
                 let (hx, hz) = if tile { (0.3, 0.3) } else { (0.5, 0.065) };
+                self.set_mat(0.2);
                 self.frame_box(head, long, dir, v(hx, 0.045, hz), SHELL, id);
                 if lod >= 1 {
+                    self.set_mat(0.6);
                     self.frame_box(head + dir * 0.046, long, dir, v(hx - 0.01, 0.002, hz - 0.01), BEZEL, id);
                 }
                 let n = f.cells.clamp(1, 64);
+                let cell_color = |i: usize, total: usize| -> [u8; 3] {
+                    if !lit { return glow; }
+                    if matches!(fx, 6 | 7 | 12 | 13) && total > 1 {
+                        let frac = i as f32 / total as f32;
+                        let lum = glow.iter().copied().max().unwrap_or(200) as f32 / 255.0;
+                        shade(hsv((frac * if fx == 7 { 0.35 } else { 1.0 } + time * 0.25).rem_euclid(1.0)), lum * 1.15)
+                    } else {
+                        glow
+                    }
+                };
                 if tile {
                     if lod == 0 {
-                        self.lit_panel(head + dir * 0.049, long, dir, v(0.25, 0.003, 0.25), glow, id, lit);
+                        self.lit_panel_mat(head + dir * 0.049, long, dir, v(0.25, 0.003, 0.25), glow, id, lit, 2.1);
                     } else {
                         let side = (n as f32).sqrt().ceil().max(1.) as usize;
                         let pitch = 0.56 / side as f32;
                         let dot_segs = if lod >= 2 { 8 } else { 6 };
-                        for i in 0..side * side {
+                        let total = side * side;
+                        for i in 0..total {
                             let (cx, cz) = ((i % side) as f32, (i / side) as f32);
                             let c = head + dir * 0.049 + long * (-0.28 + (cx + 0.5) * pitch) + third * (-0.28 + (cz + 0.5) * pitch);
-                            self.lit_disc(c, dir, pitch * 0.28, glow, id, dot_segs, lit);
+                            self.lit_disc_mat(c, dir, pitch * 0.28, cell_color(i, total), id, dot_segs, lit, 2.2);
                         }
                     }
                 } else {
                     if lod == 0 {
-                        self.lit_panel(head + dir * 0.049, long, dir, v(0.46, 0.003, 0.042), glow, id, lit);
+                        self.lit_panel_mat(head + dir * 0.049, long, dir, v(0.46, 0.003, 0.042), glow, id, lit, 2.2);
                     } else {
                         let n = n.min(24);
                         let pitch = 0.96 / n as f32;
                         for i in 0..n {
                             let c = head + dir * 0.049 + long * (-0.48 + (i as f32 + 0.5) * pitch);
-                            self.lit_panel(c, long, dir, v(pitch * 0.4, 0.003, 0.042), glow, id, lit);
+                            self.lit_panel_mat(c, long, dir, v(pitch * 0.4, 0.003, 0.042), cell_color(i, n), id, lit, 2.3);
                         }
                     }
+                    self.set_mat(0.4);
                     for s in [-1., 1.] {
                         if lod >= 1 {
                             self.frame_box(head + long * (s * 0.505), long, dir, v(0.012, 0.05, 0.072), METAL, id);
@@ -1950,27 +2222,32 @@ impl Surface {
                 let rows = if cells == 0 { 1 } else { cells.div_ceil(cols) };
                 let (hx, hz) = if cells == 0 { (0.22, 0.11) } else { (0.065 * cols as f32 + 0.025, 0.065 * rows as f32 + 0.025) };
                 self.bracket(pos, head, up, long, hx, id, lod);
+                self.set_mat(0.2);
                 self.frame_box(head - dir * 0.01, long, dir, v(hx, 0.055, hz), SHELL, id);
                 if lod >= 2 {
+                    self.set_mat(0.4);
                     for k in 0..3 {
                         self.frame_box(head - dir * 0.07, long, dir, v(hx * 0.9, 0.006, hz * (0.3 + 0.25 * k as f32)), METAL, id);
                     }
                 }
+                self.set_mat(0.4);
                 self.frame_box(head + dir * 0.046, long, dir, v(hx - 0.012, 0.002, hz - 0.012), [72, 74, 82], id);
                 if cells == 0 {
-                    self.lit_panel(head + dir * 0.05, long, dir, v(hx * 0.82, 0.004, 0.028), glow, id, lit);
+                    self.lit_panel_mat(head + dir * 0.05, long, dir, v(hx * 0.82, 0.004, 0.028), glow, id, lit, 3.2);
                 } else {
-                    let cell_segs = if lod >= 2 { 12 } else if lod == 1 { 8 } else { 6 };
+                    let cell_segs = if lod >= 2 { 14 } else if lod == 1 { 8 } else { 6 };
                     for i in 0..cells {
                         let (cx, cz) = ((i % cols) as f32, (i / cols) as f32);
                         let c = head + dir * 0.049 + long * ((cx - (cols as f32 - 1.) * 0.5) * 0.13) + third * ((cz - (rows as f32 - 1.) * 0.5) * 0.13);
                         if lod >= 1 {
-                            self.tube_open(c - dir * 0.003, c + dir * 0.012, 0.058, 0.055, BEZEL, id, cell_segs);
+                            self.set_mat(0.4);
+                            self.tube_open(c - dir * 0.003, c + dir * 0.012, 0.058, 0.055, [92, 96, 108], id, cell_segs);
                         }
-                        self.lit_disc(c + dir * 0.013, dir, 0.046, glow, id, cell_segs, lit);
+                        self.lit_disc_mat(c + dir * 0.013, dir, 0.046, glow, id, cell_segs, lit, 2.9);
                     }
                 }
             }
         }
+        self.gpu_mat = prev_mat;
     }
 }

@@ -148,7 +148,7 @@ pub fn import(input:&Value,path:&Path)->Result<(Show,Vec<String>),String>{
         f.rot=vec3(&row["rotation"]);f.invert_pan=yes(row,"invertPan")^yes(row,"mirrorPan");f.invert_tilt=yes(row,"invertTilt");
         lamps.insert(orig.into(),id);
     }
-    for row in items(&input["groups"]){s.groups.push(Group{name:word(row,"name","Group").into(),fixtures:items(&row["fixtures"]).iter().filter_map(Value::as_str).filter_map(|id|lamps.get(id).copied()).collect()});}
+    for row in items(&input["groups"]){s.groups.push(Group{name:word(row,"name","Group").into(),fixtures:items(&row["fixtures"]).iter().filter_map(Value::as_str).filter_map(|id|lamps.get(id).copied()).collect(),..Default::default()});}
     for row in items(&input["scenes"]){let name=word(row,"name","Scene");let id=s.id();let orig=word(row,"id","");
         if orig.is_empty()||scenes.insert(orig.to_string(),id).is_some(){return Err(format!("Invalid scene identifier for {name}."))}
         let base=looks(row,&s,&lamps,&mut notes,name);

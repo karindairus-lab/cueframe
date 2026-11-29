@@ -104,8 +104,9 @@ if(gl){
      ready(t);URL.revokeObjectURL(url);schedule();};img.onerror=()=>URL.revokeObjectURL(url);img.src=url;
  }
  for(const [index,hex] of Object.entries(d.masks))texture(hex,t=>masks.set(Number(index),t));
- for(const [plane,luma,hex] of d.images){const [a,u,v]=plane.map(vec),data=[],c=[luma,luma,luma];
-   for(const [x,y] of [[0,0],[1,0],[1,1],[0,0],[1,1],[0,1]])vert(data,add(a,add(mul(u,x),mul(v,y))),c,1,[x,y]);
+ for(const [plane,luma,hex,tris] of d.images){const [a,u,v]=plane.map(vec),data=[],c=[luma,luma,luma];
+   const pts=tris&&tris.length?tris:[[0,0],[1,0],[1,1],[0,0],[1,1],[0,1]];
+   for(const [x,y] of pts)vert(data,add(a,add(mul(u,x),mul(v,y))),c,1,[x,y]);
    const batch=buffer(data);texture(hex,t=>textures.push({batch,t}));
  }
 }
