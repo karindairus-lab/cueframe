@@ -28,6 +28,75 @@ fn stage_frame_timing() {
 }
 
 #[test]
+#[ignore = "timing comparison on the same machine"]
+fn heavy_cue_frame_timing() {
+    use std::time::Instant;
+    let mut show = model::Show::demo();
+    let templates = crate::optics::templates();
+    let beam_p = templates.iter().map(|p| &p.1).find(|p| p.name.starts_with("Moving beam 7R")).unwrap().clone();
+    show.profiles.push(beam_p);
+    let beam_idx = show.profiles.len() - 1;
+    let mut fx_indices = Vec::new();
+    for name in ["RGB animation laser", "DMX fog machine", "CO2 jet", "DMX confetti", "Cold spark", "DMX flame machine (1"] {
+        let p = templates.iter().map(|p| &p.1).find(|p| p.name.starts_with(name)).unwrap().clone();
+        show.profiles.push(p);
+        fx_indices.push(show.profiles.len() - 1);
+    }
+    let extra_beams = show.patch(beam_idx, "Heavy Beam", 3, 1, 12, false).unwrap();
+    let extra_washes = show.patch(0, "Heavy Wash", 4, 1, 12, false).unwrap();
+    for (i, id) in extra_beams.iter().enumerate() {
+        let f = show.fixtures.iter_mut().find(|f| f.id == *id).unwrap();
+        f.pos = model::v(-5.5 + i as f32 * 1.0, 6.2, -1.5);
+        f.home = model::Program { rgb: [80, 200, 255], dim: 0.9, gobo: 66, prism: 200, prism_rays: Some(8), prism_rot: 140, gobo_rot: 180, frost: 60, ..Default::default() };
+    }
+    for (i, id) in extra_washes.iter().enumerate() {
+        let f = show.fixtures.iter_mut().find(|f| f.id == *id).unwrap();
+        f.pos = model::v(-5.5 + i as f32 * 1.0, 6.2, 1.5);
+        f.home = model::Program { rgb: [240, 80, 220], dim: 0.85, fx: 1, beats: 4.0, size: 0.4, ..Default::default() };
+    }
+    for (n, idx) in fx_indices.into_iter().enumerate() {
+        let id = show.patch(idx, "FX", 9, 1 + n as u16 * 16, 1, true).unwrap()[0];
+        let f = show.fixtures.iter_mut().find(|f| f.id == id).unwrap();
+        f.pos = model::v(-5.0 + n as f32 * 2.0, show.stage.height + 0.15, 1.0);
+        f.home.dim = 1.0;
+    }
+    let audience_idx = model::OBJECTS.iter().position(|o| o.0 == "Audience").unwrap();
+    let aud_id = show.add_object(audience_idx).unwrap();
+    show.stage.objects.iter_mut().find(|o| o.id == aud_id).unwrap().surface.audience = 200;
+
+    let mut desk = Desk::new(show);
+    let ctx = egui::Context::default();
+    for orbit in [false, true] {
+        let mut times = Vec::new();
+        for frame in 0..48 {
+            desk.time = frame as f32 / 40.;
+            desk.beat = desk.time * 2.;
+            desk.live = desk.show.fixtures.iter().enumerate().map(|(i, f)| {
+                let mut p = f.home;
+                p.dim = 0.85;
+                p.pan += 12. * (desk.time * 2. + i as f32 * 0.3).sin();
+                (f.id, p)
+            }).collect();
+            for (id, p) in &desk.live {
+                let pf = &desk.show.profiles[desk.show.fixture(*id).unwrap().profile];
+                let o = crate::optics::optics(pf, p);
+                desk.phases.entry(*id).or_default().advance(o, 0.025, true);
+            }
+            desk.spinning = true;
+            if orbit { desk.camera.orbit(0.6, 0.); }
+            let start = Instant::now();
+            desk.texture_with_options(&ctx, 960, 600, orbit);
+            let _ = ctx.tex_manager().write().take_delta();
+            if frame >= 8 { times.push(start.elapsed().as_secs_f64() * 1000.); }
+        }
+        times.sort_by(f64::total_cmp);
+        println!("HEAVY CUE ({} fixtures, 8-facet gobo prisms + 200 audience + 6 FX), 960x600, orbit={orbit}, {} frames, median {:.2} ms, p95 {:.2} ms",
+                 desk.show.fixtures.len(), times.len(), times[times.len()/2], times[times.len()*95/100]);
+        assert!(desk.stage_frame.is_some());
+    }
+}
+
+#[test]
 #[ignore = "requires the reference Untitled.json and click.wav in CUEFRAME_REVIEW"]
 fn review_saved_show() {
     use std::{fs, path::Path, time::{Duration,Instant}};

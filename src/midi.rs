@@ -60,17 +60,32 @@ impl Desk{
             Message::Transport(code) if self.midi.clock=>{if code==0xfc{self.tc_run=false;self.playing=false;}else{if code==0xfa{self.playhead=0.;}self.tc_run=true;}}_=>{}}
         }}
     }
-    pub fn midi_panel(&mut self,ui:&mut Ui){ui.collapsing("MIDI controllers & timecode",|ui|{
-        ui.horizontal_wrapped(|ui|{
-            if ui.add_enabled(!self.midi.connected(),Button::new("Find MIDI devices")).clicked(){self.midi.scan()}
-            let m=&mut self.midi;if !m.sources.is_empty(){ComboBox::from_id_salt("midi_source").selected_text(&m.sources[m.source].1).show_ui(ui,|ui|for(i,(_,name))in m.sources.iter().enumerate(){ui.selectable_value(&mut m.source,i,name);});
-                if ui.button(if m.connected(){"Disconnect"}else{"Connect"}).clicked(){if m.connected(){m.close()}else{m.open()}}}small(ui,&m.info);});
-        if self.midi.connected(){ui.horizontal_wrapped(|ui|{ui.checkbox(&mut self.midi.clock,"Follow MIDI clock");ui.checkbox(&mut self.midi.mtc,"Follow MIDI timecode");});
-            ui.horizontal_wrapped(|ui|{ComboBox::from_id_salt("midi_target").selected_text(TARGETS[self.midi.target]).show_ui(ui,|ui|for (i,t) in TARGETS.iter().enumerate(){ui.selectable_value(&mut self.midi.target,i,*t);});
-                if matches!(TARGETS[self.midi.target],"Scene"|"Hold scene"){if self.show.scene(self.midi.scene).is_none(){self.midi.scene=self.show.scenes.first().map(|s|s.id).unwrap_or(0)}ComboBox::from_id_salt("midi_scene").selected_text(self.show.scene(self.midi.scene).map(|s|s.name.as_str()).unwrap_or("Scene")).show_ui(ui,|ui|for s in &self.show.scenes{ui.selectable_value(&mut self.midi.scene,s.id,&s.name);});}
-                if pill(ui,if self.midi.learn{"Waiting for input…"}else{"Learn control"},self.midi.learn).clicked(){self.midi.learn=!self.midi.learn}
-            });}
-        let mut remove=None;for (i,m) in self.show.midi.iter().enumerate(){ui.horizontal(|ui|{small(ui,format!("Ch {} · {} {}   →   {}",(m.status&15)+1,if m.status&0xf0==0xb0{"CC"}else{"Note"},m.key,m.target));if ui.small_button("Remove").clicked(){remove=Some(i)}});}if let Some(i)=remove{self.show.midi.remove(i);}
-    });}
+    pub fn midi_panel(&mut self,ui:&mut Ui){
+        ui.add_space(4.);
+        card(ui,|ui|{
+            cap(ui,"MIDI INPUT & TIMECODE SYNC");
+            ui.horizontal_wrapped(|ui|{
+                if ui.add_enabled(!self.midi.connected(),Button::new("Find MIDI devices")).clicked(){self.midi.scan()}
+                let m=&mut self.midi;if !m.sources.is_empty(){ComboBox::from_id_salt("midi_source").selected_text(&m.sources[m.source].1).show_ui(ui,|ui|for(i,(_,name))in m.sources.iter().enumerate(){ui.selectable_value(&mut m.source,i,name);});
+                    if primary(ui,if m.connected(){"Disconnect"}else{"Connect"}).clicked(){if m.connected(){m.close()}else{m.open()}}}small(ui,&m.info);});
+            ui.horizontal_wrapped(|ui|{ui.checkbox(&mut self.midi.clock,"Follow MIDI clock");ui.checkbox(&mut self.midi.mtc,"Follow MIDI timecode");});
+        });
+        ui.add_space(8.);
+        card(ui,|ui|{
+            cap(ui,"CONTROL MAPPINGS");
+            if self.midi.connected(){
+                ui.horizontal_wrapped(|ui|{ComboBox::from_id_salt("midi_target").selected_text(TARGETS[self.midi.target]).show_ui(ui,|ui|for (i,t) in TARGETS.iter().enumerate(){ui.selectable_value(&mut self.midi.target,i,*t);});
+                    if matches!(TARGETS[self.midi.target],"Scene"|"Hold scene"){if self.show.scene(self.midi.scene).is_none(){self.midi.scene=self.show.scenes.first().map(|s|s.id).unwrap_or(0)}ComboBox::from_id_salt("midi_scene").selected_text(self.show.scene(self.midi.scene).map(|s|s.name.as_str()).unwrap_or("Scene")).show_ui(ui,|ui|for s in &self.show.scenes{ui.selectable_value(&mut self.midi.scene,s.id,&s.name);});}
+                    if pill(ui,if self.midi.learn{"Waiting for input…"}else{"Learn control"},self.midi.learn).clicked(){self.midi.learn=!self.midi.learn}
+                });
+            } else {
+                small(ui,"Connect a MIDI controller above to learn faders, buttons, or pads.");
+            }
+            let mut remove=None;
+            for (i,m) in self.show.midi.iter().enumerate(){ui.horizontal(|ui|{small(ui,format!("Ch {} · {} {}   →   {}",(m.status&15)+1,if m.status&0xf0==0xb0{"CC"}else{"Note"},m.key,m.target));if ui.small_button("Remove").clicked(){remove=Some(i)}});}
+            if self.show.midi.is_empty(){small(ui,"No MIDI mappings saved in this show.");}
+            if let Some(i)=remove{self.show.midi.remove(i);}
+        });
+    }
 }
 

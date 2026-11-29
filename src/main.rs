@@ -1,4 +1,5 @@
 mod model;
+mod concert;
 mod legacy;
 mod playback;
 mod stage_tools;
@@ -37,6 +38,7 @@ impl eframe::App for Window{
 }
 static SELECT:std::sync::OnceLock<String>=std::sync::OnceLock::new();
 static LIBRARY:std::sync::OnceLock<String>=std::sync::OnceLock::new();
+static SCENE_ARG:std::sync::OnceLock<String>=std::sync::OnceLock::new();
 fn run(shot:Option<PathBuf>,show:Option<PathBuf>,tab:Option<String>)->Result<(),String>{
     let checked=shot.is_some();let result=Arc::new(Mutex::new(None));let shared=result.clone();
     let size=[1240,790];
@@ -52,16 +54,25 @@ fn run(shot:Option<PathBuf>,show:Option<PathBuf>,tab:Option<String>)->Result<(),
     if let Some(path)=show{desk=Desk::open_document(&path)?;}
     if let Some(name)=tab{match desk::TABS.iter().position(|t|t.eq_ignore_ascii_case(&name)||t.split(' ').last().is_some_and(|w|w.eq_ignore_ascii_case(&name))){Some(i)=>desk.tab=i,None=>return Err(format!("Unknown tab {name}"))}}
     if let Some(name)=SELECT.get(){match desk.show.fixtures.iter().find(|f|f.name.eq_ignore_ascii_case(name)){Some(f)=>{desk.sel=[f.id].into_iter().collect();desk.inspector=0},None=>return Err(format!("No fixture named {name}"))}}
+    if let Some(scene_q)=SCENE_ARG.get(){
+        let sid=if let Ok(n)=scene_q.parse::<usize>(){desk.show.scenes.get(n.saturating_sub(1)).map(|s|s.id)}
+            else{let ql=scene_q.to_ascii_lowercase();desk.show.scenes.iter().find(|s|s.name.eq_ignore_ascii_case(scene_q)||s.name.to_ascii_lowercase().contains(&ql)).map(|s|s.id)};
+        if let Some(id)=sid{desk.switch_scene(id,true,Some(0.));}else{return Err(format!("Unknown scene {scene_q}"))}
+    }
     if let Some(query)=LIBRARY.get(){let lib=catalog::Catalog::installed()?;
         let hits=lib.search(query,None,None);if let Some(&i)=hits.first(){desk.library_pick=Some(i);desk.library_modes=lib.modes(i)?;desk.library_mode=Some(desk.library_modes.len()-1);}
         desk.library_query=query.clone();desk.library=Some(lib);desk.library_open=true;}
     if let Some(path)=shot.as_deref(){if offscreen::no_display(){eprintln!("No display is available; drawing the same egui workspace offscreen.");return offscreen::capture(path,desk,size)}}
-    eframe::run_native("Cueframe",opts,Box::new(move|cc|{style::setup(&cc.egui_ctx);Ok(Box::new(Window{desk,shot,frames:0,result:shared}))})).map_err(|e|e.to_string())?;
+    eframe::run_native("Cueframe",opts,Box::new(move|cc|{
+        style::setup(&cc.egui_ctx);
+        if let Some(gl)=&cc.gl{desk.init_gpu(gl.clone());}
+        Ok(Box::new(Window{desk,shot,frames:0,result:shared}))
+    })).map_err(|e|e.to_string())?;
     if checked{return result.lock().unwrap().take().unwrap_or_else(||Err("The window closed before the picture was available.".into()))}
     Ok(())
 }
 fn main(){let mut args=std::env::args_os().skip(1);let mut shot=None;let mut show=None;let mut tab=None;
-    while let Some(a)=args.next(){if a=="--screenshot"{shot=args.next().map(PathBuf::from);if shot.is_none(){eprintln!("Choose a PNG destination.");std::process::exit(2)}}else if a=="--tab"{tab=args.next().map(|t|t.to_string_lossy().into_owned());}else if a=="--library"{let _=LIBRARY.set(args.next().map(|t|t.to_string_lossy().into_owned()).unwrap_or_default());}else if a=="--select"{let _=SELECT.set(args.next().map(|t|t.to_string_lossy().into_owned()).unwrap_or_default());}else if a.to_string_lossy().starts_with("-psn_"){}else{show=Some(PathBuf::from(a));}}
+    while let Some(a)=args.next(){if a=="--screenshot"{shot=args.next().map(PathBuf::from);if shot.is_none(){eprintln!("Choose a PNG destination.");std::process::exit(2)}}else if a=="--tab"{tab=args.next().map(|t|t.to_string_lossy().into_owned());}else if a=="--library"{let _=LIBRARY.set(args.next().map(|t|t.to_string_lossy().into_owned()).unwrap_or_default());}else if a=="--select"{let _=SELECT.set(args.next().map(|t|t.to_string_lossy().into_owned()).unwrap_or_default());}else if a=="--scene"{let _=SCENE_ARG.set(args.next().map(|t|t.to_string_lossy().into_owned()).unwrap_or_default());}else if a.to_string_lossy().starts_with("-psn_"){}else{show=Some(PathBuf::from(a));}}
     if let Err(e)=run(shot,show,tab){eprintln!("{e}");std::process::exit(1)}
 }
 

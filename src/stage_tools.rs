@@ -104,7 +104,7 @@ pub fn place(id: u32, kind: &str, mut size: V, s: &Stage, count: usize) -> Objec
         "Wall" | "Roof" | "Floor plan" | "Dance floor" => [180, 185, 198],
         "Garden" => [52, 101, 76], "Pool" => [45, 113, 160], _ => [64, 70, 86],
     };
-    Object { id, kind: kind.into(), name: kind.into(), pos, size, rot: V::default(), color, triangles: vec![], surface: Finish::default() }
+    Object { id, kind: kind.into(), name: kind.into(), pos, size, rot: V::default(), color, triangles: Arc::default(), surface: Finish::default() }
 }
 
 pub fn step_count(height: f32) -> usize { ((height / 0.18 - 0.001).ceil() as usize).clamp(1, 150) }

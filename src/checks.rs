@@ -1,5 +1,5 @@
 use super::*;
-use crate::model::{v, Cue, CueAction, Looks, Program, Show};
+use crate::model::{evaluate, v, Cue, CueAction, Looks, Matricks, MergeMode, PresetKind, Program, Scene, Show};
 use eframe::egui;
 use std::{path::{Path,PathBuf}, fs};
 use serde_json::json;
@@ -98,7 +98,7 @@ fn patch_record_cues_output_save_and_open_again(){
     desk.sel=ids.iter().copied().collect();desk.edit_lamps(|l|{l.dim=0.8;l.rgb=[25,120,230]});desk.record();
     let a=desk.show.scenes[0].id;desk.sel=std::collections::BTreeSet::from([ids[1]]);desk.selected_only=true;
     desk.edit_lamps(|l|{l.dim=0.4;l.rgb=[255,40,30]});desk.record();let b=desk.show.scenes[1].id;
-    desk.show.tracks.push("Accent".into());for (track,scene) in [(0,a),(1,b)]{desk.show.cues.push(Cue{track,scene,name:"Cue".into(),at:track as f32,timed:true,action:CueAction::Look,fade:0.,hold:1.,follow:true});}
+    desk.show.tracks.push("Accent".into());for (track,scene) in [(0,a),(1,b)]{desk.show.cues.push(Cue{track,scene,name:"Cue".into(),at:track as f32,timed:true,action:CueAction::Look,fade:0.,hold:1.,follow:true,..Default::default()});}
     desk.release();desk.fire_cue(0);desk.fire_cue(1);let look=desk.source();
     assert_eq!(look[&ids[0]].rgb,[25,120,230]);assert_eq!(look[&ids[1]].rgb,[255,40,30]);
     let buf=output::frames(&desk.show,&look,0.);assert_eq!(buf[&1][5],204);assert_eq!(&buf[&1][7..10],&[25,120,230]);assert_eq!(buf[&1][16],102);
@@ -320,4 +320,249 @@ fn fixture_models_close_up(){
     d.camera.target=v(0.,2.7,0.);d.camera.eye_at(v(-0.4,2.1,3.6));
     let img=render::StageCache::default().draw(0,&d.show,&d.live,&d.camera,1400,700,false,true,1.0,d.cutaway,&d.phases);
     if std::env::var_os("CUEFRAME_SHOTS").is_some(){desk::save_image(&Path::new(env!("CARGO_MANIFEST_DIR")).join("shots/models.png"),&img.pixels).unwrap();}
+}
+#[test]
+fn presets_update_referencing_scenes_selectively(){
+    let mut d=Desk::default();
+    let f0=d.show.fixtures[0].id;
+    d.sel=[f0].into_iter().collect();
+    d.edit_lamps(|p|{p.rgb=[255,20,40];p.pan=25.;p.dim=0.8;});
+    let col_pid=d.store_preset(PresetKind::Color,"Red");
+    d.edit_lamps(|p|{p.rgb=[20,40,255];p.pan=45.;p.tilt=-15.;});
+    let pos_pid=d.store_preset(PresetKind::Position,"Stage Center");
+    // Reference both selective presets on f0 and save into a new scene
+    d.apply_preset(col_pid);
+    d.apply_preset(pos_pid);
+    d.record();
+    let sc_id=d.show.scenes.last().unwrap().id;
+    d.switch_scene(sc_id,true,Some(0.));
+    let initial=d.source()[&f0];
+    assert_eq!(initial.rgb,[255,20,40]);
+    assert!((initial.pan-45.).abs()<0.1 && (initial.tilt+15.).abs()<0.1);
+    // Updating the Color preset must update the scene live without overwriting position
+    d.sel=[f0].into_iter().collect();
+    d.edit_lamps(|p|{p.rgb=[10,240,120];p.pan=-60.;});
+    d.update_preset(col_pid);
+    d.clear_programmer();
+    let updated=d.source()[&f0];
+    assert_eq!(updated.rgb,[10,240,120]);
+    assert!((updated.pan-45.).abs()<0.1,"position preset must remain untouched");
+}
+#[test]
+fn htp_temp_merge_mib_and_matricks_console_engine(){
+    let mut s=Show::default();
+    let id1=s.patch(0,"Wash",1,1,1,false).unwrap()[0];
+    let id2=s.patch(0,"Wash",1,20,1,false).unwrap()[0];
+    let id3=s.patch(0,"Wash",1,40,1,false).unwrap()[0];
+    let id4=s.patch(0,"Wash",1,60,1,false).unwrap()[0];
+    let base_id=s.id();
+    s.scenes.push(Scene{id:base_id,name:"Base".into(),color:[255,0,0],page:0,flash:false,fade:0.,level:1.,
+        looks:Looks::from([(id1,Program{dim:0.8,rgb:[255,0,0],..Default::default()})]),chase:Default::default(),merge:MergeMode::Htp});
+    let low_htp=s.id();
+    s.scenes.push(Scene{id:low_htp,name:"Low HTP".into(),color:[0,255,0],page:0,flash:false,fade:0.,level:1.,
+        looks:Looks::from([(id1,Program{dim:0.3,rgb:[0,255,0],..Default::default()})]),chase:Default::default(),merge:MergeMode::Htp});
+    let temp_id=s.id();
+    s.scenes.push(Scene{id:temp_id,name:"Temp".into(),color:[0,0,255],page:0,flash:false,fade:0.,level:0.5,
+        looks:Looks::from([(id1,Program{dim:1.0,rgb:[0,0,255],..Default::default()})]),chase:Default::default(),merge:MergeMode::Temp});
+    let res_htp=s.resolved(&[base_id,low_htp],0.,0.,&Default::default());
+    assert!((res_htp[&id1].dim-0.8).abs()<1e-5,"HTP must keep max dimmer");
+    let res_temp=s.resolved(&[base_id,temp_id],0.,0.,&Default::default());
+    assert!(res_temp[&id1].rgb[2]>100 && res_temp[&id1].rgb[0]>100,"Temp merge should blend channels proportionally to scene level");
+
+    // MIB + per-attribute delay/fade test
+    let dark_sc=s.id();
+    s.scenes.push(Scene{id:dark_sc,name:"Dark".into(),color:[0,0,0],page:0,flash:false,fade:0.,level:1.,
+        looks:Looks::from([(id1,Program{dim:0.,pan:0.,..Default::default()})]),chase:Default::default(),merge:MergeMode::Htp});
+    let next_sc=s.id();
+    s.scenes.push(Scene{id:next_sc,name:"Reveal".into(),color:[255,255,255],page:0,flash:false,fade:0.,level:1.,
+        looks:Looks::from([(id1,Program{dim:1.,pan:72.,tilt:18.,..Default::default()})]),chase:Default::default(),merge:MergeMode::Ltp});
+    s.cues.push(Cue{scene:dark_sc,name:"Dark".into(),at:0.,fade:0.,hold:2.,follow:false,track:0,timed:true,action:CueAction::Look,..Default::default()});
+    s.cues.push(Cue{scene:next_sc,name:"Reveal".into(),at:2.,fade:2.,hold:4.,follow:false,track:0,timed:true,action:CueAction::Look,delay:1.,pos_fade:Some(4.),color_fade:None,mib:true});
+    let mut d=Desk::new(s);
+    d.fire_cue(0);
+    let mib_look=d.source()[&id1];
+    assert!(mib_look.dim<=0.005 && (mib_look.pan-72.).abs()<0.1,"MIB must pre-position dark fixture before next cue");
+
+    // MAtricks symmetrical wings test
+    let mut fx_prog=Program{fx:3,beats:4.,size:0.5,spread:1.,matricks:Some(Matricks{groups:0,blocks:1,wings:2,form:0,phase:0.}),..Default::default()};
+    fx_prog.dim=1.;
+    let p_left=evaluate(fx_prog,0,4,1.0,&d.show,&d.show.fixtures[0]);
+    let p_right=evaluate(fx_prog,3,4,1.0,&d.show,&d.show.fixtures[3]);
+    assert!((p_left.pan+p_right.pan).abs()<0.1 && (id2!=id3 && id3!=id4),"Wings=2 must mirror pan symmetrically");
+}
+#[test]
+fn command_line_controls_selection_dimmer_and_presets(){
+    let mut d=Desk::default();
+    d.sel=[d.show.fixtures[0].id].into_iter().collect();
+    d.edit_lamps(|p|p.rgb=[0,180,255]);
+    d.store_preset(PresetKind::Color,"Cyan");
+    assert!(d.run_command_line("fix 1..4 at 75").is_ok());
+    assert_eq!(d.sel.len(),4);
+    assert!((d.base(d.show.fixtures[1].id).dim-0.75).abs()<1e-4);
+    assert!(d.run_command_line("odd at 100").is_ok());
+    assert_eq!(d.sel.len(),2);
+    assert!((d.base(d.show.fixtures[0].id).dim-1.0).abs()<1e-4);
+    assert!(d.run_command_line("color red").is_ok());
+    assert_eq!(d.base(d.show.fixtures[0].id).rgb,[255,32,32]);
+    assert!(d.run_command_line("preset 1").is_ok());
+    assert_eq!(d.base(d.show.fixtures[0].id).rgb,[0,180,255]);
+    assert!(d.run_command_line("park 1 200").is_ok());
+    assert_eq!(d.parked.get(&(d.mon_u,0)),Some(&200));
+    assert!(d.run_command_line("unpark all").is_ok());
+    assert!(d.parked.is_empty());
+    assert!(d.run_command_line("clear all").is_ok());
+    assert!(d.show.programmer.is_empty());
+}
+#[test]
+fn artpoll_and_usb_dmx_pro_packets_match_spec(){
+    let poll=output::artpoll_packet();
+    assert_eq!(&poll[0..8],b"Art-Net\0");
+    assert_eq!(u16::from_le_bytes([poll[8],poll[9]]),0x2000);
+    assert_eq!(poll.len(),14);
+
+    let mut reply=[0u8;207];
+    reply[0..8].copy_from_slice(b"Art-Net\0");
+    reply[8..10].copy_from_slice(&0x2100u16.to_le_bytes());
+    reply[10..14].copy_from_slice(&[192,168,1,50]);
+    reply[26..33].copy_from_slice(b"CueNode");
+    let node=output::parse_artpoll_reply(std::net::Ipv4Addr::new(192,168,1,50),&reply).expect("valid ArtPollReply");
+    assert_eq!(node.short_name,"CueNode");
+
+    let mut dmx=[0u8;512];
+    dmx[0]=123;
+    dmx[511]=250;
+    let pkt=output::usb_pro_packet(&dmx);
+    assert_eq!(pkt.len(),518);
+    assert_eq!(pkt[0],0x7E);
+    assert_eq!(pkt[1],6);
+    assert_eq!(u16::from_le_bytes([pkt[2],pkt[3]]),513);
+    assert_eq!(pkt[4],0);
+    assert_eq!(pkt[5],123);
+    assert_eq!(pkt[516],250);
+    assert_eq!(pkt[517],0xE7);
+}
+#[test]
+fn concert_200_rig_validates_and_saves_cleanly(){
+    let dir=Scratch::new("concert");
+    let show=Show::concert();
+    files::validate(&show).expect("concert show must validate cleanly");
+    let beam_count=show.fixtures.iter().filter(|f|show.profiles[f.profile].kind=="Beam").count();
+    assert_eq!(beam_count,200);
+    assert_eq!(show.fixtures.len(),296);
+    assert!(show.presets.len()>=12);
+    assert!(show.scenes.len()>=10);
+    assert_eq!(show.cues.len(),8);
+    let path=dir.0.join("concert.cueframe");
+    files::save(&path,&show).unwrap();
+    let reopened=Desk::open_document(&path).unwrap();
+    assert_eq!(reopened.show.fixtures.len(),296);
+    if let Ok(dest)=std::env::var("CUEFRAME_EXPORT_CONCERT"){
+        files::save(Path::new(&dest),&show).unwrap();
+    }
+}
+#[test]
+fn beat_synced_fx_triggers_arm_and_fire_on_exact_beat(){
+    let mut show=Show::default();
+    let flame=optics::templates().into_iter().map(|x|x.1).find(|p|p.name.starts_with("DMX flame machine (1")).unwrap();
+    let co2=optics::templates().into_iter().map(|x|x.1).find(|p|p.name.starts_with("CO2 jet")).unwrap();
+    show.profiles.push(flame);let pf_flame=show.profiles.len()-1;
+    show.profiles.push(co2);let pf_co2=show.profiles.len()-1;
+    let fid=show.patch(pf_flame,"Flame",1,1,1,false).unwrap()[0];
+    let cid=show.patch(pf_co2,"CO2",1,2,1,false).unwrap()[0];
+    let mut d=Desk::new(show);
+    let ctx=egui::Context::default();
+
+    // Beat-quantized trigger arms at beat 1.3 and waits until beat 2.0
+    d.fx_quant=desk::BeatQuant::Beat;
+    d.fx_beats=1.0;
+    d.beat=1.3;
+    d.trigger_fx(desk::FxKind::Flame);
+    assert_eq!(d.fx_state(desk::FxKind::Flame),(true,false));
+    d.beat=1.9;
+    d.tick(&ctx);
+    assert!(d.live[&fid].dim<0.01 && d.levels[&1][0]==0,"must remain armed until next beat");
+
+    // On beat 2.0 + attack window -> Flame fires at full intensity on 3D + DMX, CO2 stays 0
+    d.beat=2.25;
+    d.tick(&ctx);
+    assert_eq!(d.fx_state(desk::FxKind::Flame),(false,true));
+    assert!(d.live[&fid].dim>0.9 && d.levels[&1][0]>230);
+    assert_eq!(d.levels[&1][1],0);
+
+    // After burst ends (beat >= 3.0) -> expired cleanly
+    d.beat=3.1;
+    d.tick(&ctx);
+    assert_eq!(d.fx_state(desk::FxKind::Flame),(false,false));
+    assert_eq!(d.levels[&1][0],0);
+
+    // Bar quantize + Loop latches AllPyro on Beat 4.0 and toggles off cleanly
+    d.fx_quant=desk::BeatQuant::Bar;
+    d.fx_loop=true;
+    d.beat=2.5;
+    d.trigger_fx(desk::FxKind::AllPyro);
+    d.beat=3.8;d.tick(&ctx);
+    assert_eq!(d.levels[&1][0],0);
+    assert_eq!(d.levels[&1][1],0);
+    d.beat=4.5;d.tick(&ctx);
+    assert!(d.levels[&1][0]>230 && d.levels[&1][1]>230);
+    d.trigger_fx(desk::FxKind::AllPyro);
+    assert_eq!(d.fx_state(desk::FxKind::AllPyro),(false,false));
+    let _=(fid,cid);
+}
+#[test]
+fn multi_fixture_position_preserves_other_axis_and_supports_sym_fan(){
+    use crate::position_pad::{PositionEdit,PositionMode};
+    let mut d=Desk::new(Show::concert());
+    // Select first 4 front beams (which use Position Preset `Fan Out`)
+    let mut ids:Vec<u32>=d.show.groups[0].fixtures[0..4].to_vec();
+    ids.sort_by(|&a,&b|d.show.fixture(a).unwrap().pos.x.total_cmp(&d.show.fixture(b).unwrap().pos.x).then(a.cmp(&b)));
+    d.sel=ids.iter().copied().collect();
+
+    let resolved=|desk:&Desk,id:u32|desk.show.resolve_presets(id,desk.base(id));
+    let initial:Vec<(f32,f32)>=ids.iter().map(|&id|{let p=resolved(&d,id);(p.pan,p.tilt)}).collect();
+
+    // 1. Adjust Pan only (Relative) -> EVERY tilt must remain 100% unchanged!
+    d.edit_position(PositionEdit{d_pan:12.5,mode:PositionMode::Relative,..Default::default()});
+    for (k,&id) in ids.iter().enumerate(){
+        let now=resolved(&d,id);
+        assert!((now.pan-(initial[k].0+12.5)).abs()<1e-3,"pan shifted cleanly");
+        assert!((now.tilt-initial[k].1).abs()<1e-4,"tilt must NOT change when adjusting pan");
+    }
+
+    // 2. Adjust Tilt only (Relative) -> EVERY pan must remain unchanged!
+    let after_pan:Vec<f32>=ids.iter().map(|&id|resolved(&d,id).pan).collect();
+    d.edit_position(PositionEdit{d_tilt:-8.0,mode:PositionMode::Relative,..Default::default()});
+    for (k,&id) in ids.iter().enumerate(){
+        let now=resolved(&d,id);
+        assert!((now.pan-after_pan[k]).abs()<1e-4,"pan must NOT change when adjusting tilt");
+        assert!((now.tilt-(initial[k].1-8.0)).abs()<1e-3,"tilt shifted cleanly");
+    }
+
+    // 3. Mirror (Sym) pan -> left pair +10°, right pair -10°, tilt untouched!
+    let before_sym:Vec<(f32,f32)>=ids.iter().map(|&id|{let p=resolved(&d,id);(p.pan,p.tilt)}).collect();
+    d.edit_position(PositionEdit{d_pan:10.0,mode:PositionMode::Mirror,..Default::default()});
+    for (k,&id) in ids.iter().enumerate(){
+        let now=resolved(&d,id);
+        let expected_dp=if k<2{10.0}else{-10.0};
+        assert!((now.pan-(before_sym[k].0+expected_dp)).abs()<1e-3);
+        assert!((now.tilt-before_sym[k].1).abs()<1e-4);
+    }
+
+    // 4. Fan pan -> ends move -20° and +20°, tilt untouched!
+    let before_fan:Vec<(f32,f32)>=ids.iter().map(|&id|{let p=resolved(&d,id);(p.pan,p.tilt)}).collect();
+    d.edit_position(PositionEdit{d_pan:20.0,mode:PositionMode::Fan,..Default::default()});
+    assert!((resolved(&d,ids[0]).pan-(before_fan[0].0-20.0)).abs()<1e-3);
+    assert!((resolved(&d,ids[3]).pan-(before_fan[3].0+20.0)).abs()<1e-3);
+    for (k,&id) in ids.iter().enumerate(){
+        assert!((resolved(&d,id).tilt-before_fan[k].1).abs()<1e-4);
+    }
+
+    // 5. Align Pan -> all match lead pan while keeping individual tilts!
+    let lead_pan=resolved(&d,ids[0]).pan;
+    d.edit_position(PositionEdit{align_pan:true,..Default::default()});
+    for (k,&id) in ids.iter().enumerate(){
+        let now=resolved(&d,id);
+        assert!((now.pan-lead_pan).abs()<1e-4);
+        assert!((now.tilt-before_fan[k].1).abs()<1e-4);
+    }
 }

@@ -22,7 +22,7 @@ pub fn open(path:&Path)->Result<(Show,Option<Vec<String>> )>{
     let mut s:Show=serde_json::from_value(value).map_err(|e|e.to_string())?;validate(&s)?;crate::catalog::restore_beam_modes(&mut s);Ok((s,None))
 }
 pub fn validate(s:&Show)->Result<()>{
-    if s.version!=1||s.profiles.is_empty()||s.profiles.len()>12000||s.fixtures.len()>8192||s.scenes.len()>8192||s.tracks.is_empty()||s.tracks.len()>16||s.pages.is_empty()||s.pages.len()>20||s.stage.objects.len()>300{return Err("Invalid show size, version or scene pages.".into())}
+    if s.version!=1||s.profiles.is_empty()||s.profiles.len()>12000||s.fixtures.len()>8192||s.scenes.len()>8192||s.presets.len()>2048||s.tracks.is_empty()||s.tracks.len()>16||s.pages.is_empty()||s.pages.len()>20||s.stage.objects.len()>300{return Err("Invalid show size, version or scene pages.".into())}
     let g=&s.stage;if !(2.0..=60.).contains(&g.width)||!(2.0..=40.).contains(&g.depth)||!(0.0..=3.).contains(&g.height)||!(2.0..=20.).contains(&g.rig)||!(0.0..=1.).contains(&g.haze)||!(20.0..=400.).contains(&s.bpm)||![24,25,30].contains(&s.fps)||!(0.0..=1.).contains(&s.master){return Err("Stage dimensions or playback settings are out of range.".into())}
     if s.profiles.iter().any(|p|p.channels.is_empty()||p.channels.len()>512||p.pan<=0.||p.tilt<=0.){return Err("A fixture profile has invalid channels or travel.".into())}
     let mut ids=BTreeSet::new();let mut slots=BTreeSet::new();let mut lamps=BTreeSet::new();
@@ -34,7 +34,8 @@ pub fn validate(s:&Show)->Result<()>{
     for o in &g.objects{if o.id==0||!ids.insert(o.id)||!o.pos.finite()||!o.size.finite()||o.size.x<=0.||o.size.y<=0.||o.size.z<=0.||!o.rot.finite()||o.triangles.len()>100000||!o.surface.valid(){return Err("Invalid scenery geometry.".into())}}
     let mut scene_ids=BTreeSet::new();
     for sc in &s.scenes{if sc.id==0||!ids.insert(sc.id)||sc.page>=s.pages.len()||sc.looks.keys().any(|id|!lamps.contains(id))||sc.fade<0.||!(0.0..=1.).contains(&sc.level)||sc.chase.mode>3||sc.chase.steps.len()>128||!(0.05..=120.).contains(&sc.chase.seconds)||!(0.25..=16.).contains(&sc.chase.beats)||!(0.0..=1.).contains(&sc.chase.crossfade)||sc.chase.steps.iter().any(|st|!(0.5..=4.).contains(&st.length)||st.looks.keys().any(|id|!lamps.contains(id))){return Err("A scene contains invalid references or timing.".into())}scene_ids.insert(sc.id);}
-    if s.programmer.keys().any(|id|!lamps.contains(id))||s.groups.iter().flat_map(|g|&g.fixtures).any(|id|!lamps.contains(id))||s.cues.iter().any(|c|(c.action==CueAction::Look&&!scene_ids.contains(&c.scene))||c.track>=s.tracks.len()||c.at<0.||c.fade<0.||c.hold<0.){return Err("A cue, group or programmer entry has an invalid reference.".into())}
+    for pr in &s.presets{if pr.id==0||!ids.insert(pr.id)||pr.looks.keys().any(|id|!lamps.contains(id)){return Err("A preset contains invalid references.".into())}}
+    if s.programmer.keys().any(|id|!lamps.contains(id))||s.groups.iter().flat_map(|g|&g.fixtures).any(|id|!lamps.contains(id))||s.cues.iter().any(|c|(c.action==CueAction::Look&&!scene_ids.contains(&c.scene))||c.track>=s.tracks.len()||c.at<0.||c.fade<0.||c.delay<0.||c.hold<0.){return Err("A cue, group or programmer entry has an invalid reference.".into())}
     if s.next_id<=*ids.last().unwrap_or(&0)||s.next_id==u32::MAX{return Err("Invalid project ID counter.".into())}
     let p=&s.pixels;if p.cols==0||p.rows==0||p.cols>64||p.rows>64||p.image_w.checked_mul(p.image_h)!=Some(p.image.len())||p.image.len()>512*512{return Err("Invalid pixel map.".into())}
     Ok(())
@@ -60,7 +61,7 @@ pub fn import_mesh(path:&Path)->Result<Object>{
     let (mut lo,mut hi)=(tris[0][0],tris[0][0]);for p in tris.iter().flatten(){lo=v(lo.x.min(p.x),lo.y.min(p.y),lo.z.min(p.z));hi=v(hi.x.max(p.x),hi.y.max(p.y),hi.z.max(p.z));}
     let size=v((hi.x-lo.x).max(0.01),(hi.y-lo.y).max(0.01),(hi.z-lo.z).max(0.01));let center=(lo+hi)*0.5;
     for p in tris.iter_mut().flatten(){let d=*p-center;*p=v(d.x/size.x,d.y/size.y,d.z/size.z)}
-    Ok(Object{id:0,kind:"Mesh".into(),name:path.file_stem().unwrap_or_default().to_string_lossy().into(),pos:v(0.,size.y*0.5,0.),rot:V::default(),size,color:[126,136,153],triangles:tris,surface:Default::default()})
+    Ok(Object{id:0,kind:"Mesh".into(),name:path.file_stem().unwrap_or_default().to_string_lossy().into(),pos:v(0.,size.y*0.5,0.),rot:V::default(),size,color:[126,136,153],triangles:std::sync::Arc::new(tris),surface:Default::default()})
 }
 pub fn import_patch(path:&Path,show:&mut Show)->Result<String>{
     let result=Command::new("python3").args(["-c",include_str!("interchange.py")]).arg(path).output().map_err(|e|format!("The file importer needs Python 3. {e}"))?;
