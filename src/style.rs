@@ -1,17 +1,37 @@
 use eframe::egui::{self, *};
-pub const BG: Color32 = Color32::from_rgb(10, 12, 16);
-pub const PANEL: Color32 = Color32::from_rgb(16, 19, 26);
-pub const CARD: Color32 = Color32::from_rgb(20, 24, 34);
-pub const LIFT: Color32 = Color32::from_rgb(25, 30, 41);
-pub const EDGE: Color32 = Color32::from_rgb(42, 49, 66);
-pub const INK: Color32 = Color32::from_rgb(234, 237, 244);
-pub const MUTED: Color32 = Color32::from_rgb(148, 158, 180);
-pub const VIOLET: Color32 = Color32::from_rgb(179, 139, 255);
-pub const PURPLE: Color32 = Color32::from_rgb(118, 66, 200);
-pub const TEAL: Color32 = Color32::from_rgb(88, 224, 202);
+// Interface chrome only: lamp, scene and stage render colours live with their data.
+pub const BG: Color32 = Color32::from_rgb(16, 14, 11);
+pub const PANEL: Color32 = Color32::from_rgb(22, 19, 15);
+pub const CARD: Color32 = Color32::from_rgb(27, 24, 19);
+/// A button or tile at rest.
+pub const LIFT: Color32 = Color32::from_rgb(36, 32, 25);
+pub const HOVER: Color32 = Color32::from_rgb(46, 41, 32);
+/// Wells that sit below the panels: tracks, bars, pads.
+pub const SUNK: Color32 = Color32::from_rgb(10, 9, 7);
+pub const EDGE: Color32 = Color32::from_rgb(56, 50, 42);
+pub const EDGE_HI: Color32 = Color32::from_rgb(90, 80, 65);
+pub const INK: Color32 = Color32::from_rgb(243, 238, 228);
+pub const MUTED: Color32 = Color32::from_rgb(168, 159, 142);
+/// Selection and primary actions. Text on it is `ON_ACCENT`.
+pub const ACCENT: Color32 = Color32::from_rgb(245, 165, 36);
+pub const ACCENT_HI: Color32 = Color32::from_rgb(255, 196, 87);
+pub const ACCENT_TINT: Color32 = Color32::from_rgb(51, 38, 13);
+pub const ACCENT_EDGE: Color32 = Color32::from_rgb(138, 101, 31);
+pub const ON_ACCENT: Color32 = Color32::from_rgb(26, 18, 6);
+/// Programmer values and timecode.
+pub const INFO: Color32 = Color32::from_rgb(91, 200, 232);
+pub const INFO_TINT: Color32 = Color32::from_rgb(15, 42, 51);
+/// Output running, all well.
+pub const OK: Color32 = Color32::from_rgb(95, 203, 130);
+pub const OK_TINT: Color32 = Color32::from_rgb(20, 40, 27);
+pub const OK_EDGE: Color32 = Color32::from_rgb(60, 138, 88);
+/// Warnings. Pair with text or an icon.
+pub const WARN: Color32 = Color32::from_rgb(255, 138, 76);
+pub const WARN_TINT: Color32 = Color32::from_rgb(51, 32, 15);
+/// Errors and blackout. `ALERT_FILL` carries white text.
 pub const ALERT: Color32 = Color32::from_rgb(242, 102, 108);
-pub const AMBER: Color32 = Color32::from_rgb(245, 185, 78);
-pub const GREEN: Color32 = Color32::from_rgb(74, 214, 138);
+pub const ALERT_FILL: Color32 = Color32::from_rgb(168, 50, 58);
+pub const RADIUS: u8 = 3;
 
 pub fn color(c: [u8; 3]) -> Color32 { Color32::from_rgb(c[0], c[1], c[2]) }
 
@@ -30,23 +50,35 @@ pub fn setup(ctx: &Context) {
     s.visuals.extreme_bg_color = BG;
     s.visuals.faint_bg_color = LIFT;
     s.visuals.override_text_color = Some(INK);
-    s.visuals.selection.bg_fill = PURPLE;
-    s.visuals.selection.stroke = Stroke::new(1_f32, INK);
+    // Every widget label is drawn in INK (see above), so state fills behind text stay dark.
+    s.visuals.selection.bg_fill = ACCENT_TINT;
+    s.visuals.selection.stroke = Stroke::new(1_f32, ACCENT);
+    s.visuals.text_cursor.stroke.color = ACCENT_HI;
+    s.visuals.warn_fg_color = WARN;
+    s.visuals.error_fg_color = ALERT;
     s.visuals.widgets.inactive.bg_fill = LIFT;
     s.visuals.widgets.inactive.weak_bg_fill = LIFT;
     s.visuals.widgets.inactive.bg_stroke = Stroke::new(1_f32, EDGE);
-    s.visuals.widgets.inactive.corner_radius = CornerRadius::same(6);
-    s.visuals.widgets.hovered.bg_fill = Color32::from_rgb(38, 42, 58);
-    s.visuals.widgets.hovered.weak_bg_fill = Color32::from_rgb(38, 42, 58);
-    s.visuals.widgets.hovered.bg_stroke = Stroke::new(1_f32, Color32::from_rgb(76, 86, 114));
-    s.visuals.widgets.hovered.corner_radius = CornerRadius::same(6);
-    s.visuals.widgets.active.bg_fill = PURPLE;
-    s.visuals.widgets.active.corner_radius = CornerRadius::same(6);
+    s.visuals.widgets.hovered.bg_fill = HOVER;
+    s.visuals.widgets.hovered.weak_bg_fill = HOVER;
+    s.visuals.widgets.hovered.bg_stroke = Stroke::new(1_f32, EDGE_HI);
+    // `bg_fill` is the slider handle and checkbox box (white mark on top); `weak_bg_fill` sits behind text.
+    s.visuals.widgets.active.bg_fill = ACCENT_EDGE;
+    s.visuals.widgets.active.weak_bg_fill = ACCENT_TINT;
+    s.visuals.widgets.active.bg_stroke = Stroke::new(1_f32, ACCENT);
+    s.visuals.widgets.open.bg_fill = LIFT;
+    s.visuals.widgets.open.weak_bg_fill = LIFT;
+    s.visuals.widgets.open.bg_stroke = Stroke::new(1_f32, EDGE_HI);
+    s.visuals.widgets.noninteractive.bg_fill = PANEL;
+    s.visuals.widgets.noninteractive.weak_bg_fill = PANEL;
     s.visuals.widgets.noninteractive.bg_stroke = Stroke::new(1_f32, EDGE);
-    s.visuals.widgets.noninteractive.corner_radius = CornerRadius::same(6);
+    let w = &mut s.visuals.widgets;
+    for state in [&mut w.noninteractive, &mut w.inactive, &mut w.hovered, &mut w.active, &mut w.open] {
+        state.corner_radius = CornerRadius::same(RADIUS);
+    }
     s.visuals.window_stroke = Stroke::new(1_f32, EDGE);
-    s.visuals.window_corner_radius = CornerRadius::same(8);
-    s.visuals.menu_corner_radius = CornerRadius::same(8);
+    s.visuals.window_corner_radius = CornerRadius::same(RADIUS);
+    s.visuals.menu_corner_radius = CornerRadius::same(RADIUS);
     s.spacing.item_spacing = vec2(7., 7.);
     s.spacing.button_padding = vec2(10., 6.);
     s.spacing.slider_width = 115.;
@@ -62,7 +94,7 @@ pub fn card<R>(ui: &mut Ui, add_contents: impl FnOnce(&mut Ui) -> R) -> InnerRes
     Frame::new()
         .fill(CARD)
         .stroke(Stroke::new(1_f32, EDGE))
-        .corner_radius(8.)
+        .corner_radius(RADIUS)
         .inner_margin(Margin::same(11))
         .show(ui, add_contents)
 }
@@ -71,16 +103,21 @@ pub fn heading(ui: &mut Ui, s: &str) { ui.label(RichText::new(s).size(20.).stron
 pub fn small(ui: &mut Ui, s: impl Into<String>) { ui.label(RichText::new(s).size(12.).color(MUTED)); }
 pub fn cap(ui: &mut Ui, s: &str) { ui.label(RichText::new(s).size(10.5).strong().color(MUTED)); }
 
+/// The filled button of a main action.
+pub fn accent_button(s: &str) -> Button<'static> {
+    Button::new(RichText::new(s).strong().color(ON_ACCENT)).fill(ACCENT).stroke(Stroke::new(1_f32, ACCENT_HI)).corner_radius(RADIUS)
+}
+
 pub fn primary(ui: &mut Ui, s: &str) -> Response {
-    ui.add(Button::new(RichText::new(s).strong().color(Color32::WHITE)).fill(PURPLE).stroke(Stroke::new(1_f32, Color32::from_rgb(148, 102, 232))).corner_radius(6.).min_size(vec2(0., 28.)))
+    ui.add(accent_button(s).min_size(vec2(0., 28.)))
 }
 
 pub fn pill(ui: &mut Ui, s: &str, on: bool) -> Response {
     ui.add(
-        Button::new(RichText::new(s).size(12.).color(if on { VIOLET } else { MUTED }))
-            .fill(if on { Color32::from_rgb(43, 34, 62) } else { Color32::TRANSPARENT })
-            .stroke(Stroke::new(1_f32, if on { Color32::from_rgb(106, 76, 148) } else { EDGE }))
-            .corner_radius(6.)
+        Button::new(RichText::new(s).size(12.).color(if on { ACCENT_HI } else { MUTED }))
+            .fill(if on { ACCENT_TINT } else { Color32::TRANSPARENT })
+            .stroke(Stroke::new(1_f32, if on { ACCENT_EDGE } else { EDGE }))
+            .corner_radius(RADIUS)
             .min_size(vec2(0., 25.)),
     )
 }
@@ -116,14 +153,14 @@ pub fn fader_v(ui: &mut Ui, val: &mut f32, accent: Color32, height: f32) -> Resp
     let v = val.clamp(0.0, 1.0);
     let hot = res.hovered() || res.dragged();
     let p = ui.painter();
-    p.rect_filled(rect, 6., Color32::from_rgb(13, 15, 22));
-    p.rect_stroke(rect, 6., Stroke::new(1_f32, if hot { Color32::from_rgb(76, 86, 114) } else { EDGE }), StrokeKind::Inside);
+    p.rect_filled(rect, RADIUS, BG);
+    p.rect_stroke(rect, RADIUS, Stroke::new(1_f32, if hot { EDGE_HI } else { EDGE }), StrokeKind::Inside);
 
     // Subtle console tick marks at 0%, 25%, 50%, 75%, 100%
     for i in 0..=4 {
         let ty = track_bot - span * (i as f32 * 0.25);
         let len = if i % 2 == 0 { 5. } else { 3. };
-        let col = Color32::from_rgba_unmultiplied(148, 158, 180, if i % 2 == 0 { 95 } else { 55 });
+        let col = MUTED.gamma_multiply_u8(if i % 2 == 0 { 95 } else { 55 });
         p.line_segment([pos2(rect.left() + 3., ty), pos2(rect.left() + 3. + len, ty)], Stroke::new(1_f32, col));
         p.line_segment([pos2(rect.right() - 3. - len, ty), pos2(rect.right() - 3., ty)], Stroke::new(1_f32, col));
     }
@@ -131,18 +168,18 @@ pub fn fader_v(ui: &mut Ui, val: &mut f32, accent: Color32, height: f32) -> Resp
     // Recessed center slot + luminous fill bar
     let cx = rect.center().x;
     let groove = Rect::from_min_max(pos2(cx - 2.5, track_top), pos2(cx + 2.5, track_bot));
-    p.rect_filled(groove, 2.5, Color32::from_rgb(8, 10, 14));
+    p.rect_filled(groove, RADIUS, SUNK);
     let ky = track_bot - span * v;
     if v > 0.005 {
         let fill = Rect::from_min_max(pos2(cx - 2.5, ky), pos2(cx + 2.5, track_bot));
-        p.rect_filled(fill, 2.5, accent);
+        p.rect_filled(fill, RADIUS, accent);
     }
 
     // Tactile fader cap
     let cap = Rect::from_center_size(pos2(cx, ky), vec2(20., 10.));
-    p.rect_filled(cap, 3., if res.dragged() { Color32::from_rgb(64, 70, 92) } else if res.hovered() { Color32::from_rgb(54, 60, 80) } else { Color32::from_rgb(44, 49, 66) });
-    p.rect_stroke(cap, 3., Stroke::new(1_f32, if hot { accent } else { Color32::from_rgb(82, 90, 118) }), StrokeKind::Inside);
-    p.line_segment([pos2(cap.left() + 3., ky), pos2(cap.right() - 3., ky)], Stroke::new(1.5_f32, Color32::from_rgba_unmultiplied(245, 247, 252, 220)));
+    p.rect_filled(cap, RADIUS, if res.dragged() { EDGE_HI } else if res.hovered() { EDGE } else { HOVER });
+    p.rect_stroke(cap, RADIUS, Stroke::new(1_f32, if hot { accent } else { EDGE_HI }), StrokeKind::Inside);
+    p.line_segment([pos2(cap.left() + 3., ky), pos2(cap.right() - 3., ky)], Stroke::new(1.5_f32, INK.gamma_multiply_u8(220)));
     res
 }
 
@@ -170,13 +207,8 @@ pub fn icon(p: &Painter, center: Pos2, size: f32, name: &str, col: Color32) {
 }
 
 pub fn brand(ui: &mut Ui) {
-    let (r, _) = ui.allocate_exact_size(vec2(29., 30.), Sense::hover());
-    let p = ui.painter();
-    let t = r.min;
-    for (i, col) in [VIOLET, Color32::from_rgb(143, 84, 233), Color32::from_rgb(106, 64, 172)].into_iter().enumerate() {
-        let y = i as f32 * 6.;
-        p.add(Shape::convex_polygon(vec![t + vec2(3., 10. + y), t + vec2(16., 3. + y), t + vec2(25., 7. + y), t + vec2(12., 14. + y)], col, Stroke::NONE));
-    }
+    let (r, _) = ui.allocate_exact_size(vec2(30., 30.), Sense::hover());
+    crate::brand::paint(ui.painter(), r);
     ui.label(RichText::new("Lumora").size(21.).strong());
 }
 
@@ -186,14 +218,14 @@ pub fn tab(ui: &mut Ui, name: &str, active: bool, compact: bool) -> Response {
     let (r, res) = ui.allocate_exact_size(vec2(w, 38.), Sense::click());
     let p = ui.painter();
     if res.hovered() || active {
-        p.rect_filled(r, 6., if active { Color32::from_rgb(31, 28, 46) } else { LIFT });
+        p.rect_filled(r, RADIUS, if active { ACCENT_TINT } else { LIFT });
     }
-    icon(p, pos2(r.left() + if compact { 17. } else { 15. }, r.center().y), 16.5, name, if active { VIOLET } else { MUTED });
+    icon(p, pos2(r.left() + if compact { 17. } else { 15. }, r.center().y), 16.5, name, if active { ACCENT } else { MUTED });
     if !compact {
         p.galley(pos2(r.left() + 30., r.center().y - text.size().y / 2.), text, INK);
     }
     if active {
-        p.rect_filled(Rect::from_min_max(pos2(r.left() + 6., r.bottom() - 2.), pos2(r.right() - 6., r.bottom())), 1., VIOLET);
+        p.rect_filled(Rect::from_min_max(pos2(r.left() + 6., r.bottom() - 2.), pos2(r.right() - 6., r.bottom())), RADIUS, ACCENT);
     }
     res.on_hover_text(name)
 }

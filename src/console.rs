@@ -30,19 +30,19 @@ impl Desk {
                         let rgb = look.rendered_rgb();
                         let lit = rgb.iter().copied().max().unwrap_or(0) > 10;
                         let p = ui.painter();
-                        p.rect_filled(r, 5., if selected { Color32::from_rgb(46, 36, 72) } else if res.hovered() { Color32::from_rgb(33, 37, 50) } else { CARD });
-                        p.rect_stroke(r.shrink(0.5), 5., Stroke::new(if selected { 1.4_f32 } else { 1.0_f32 }, if selected { VIOLET } else if in_prog { Color32::from_rgb(166, 125, 52) } else { EDGE }), StrokeKind::Inside);
-                        let swatch = if lit { color(rgb) } else { Color32::from_rgb(56, 62, 78) };
-                        p.rect_filled(Rect::from_min_size(r.left_top() + vec2(3., 5.), vec2(3.5, r.height() - 11.)), 1.5, swatch);
+                        p.rect_filled(r, RADIUS, if selected { ACCENT_TINT } else if res.hovered() { HOVER } else { CARD });
+                        p.rect_stroke(r.shrink(0.5), RADIUS, Stroke::new(if selected { 1.4_f32 } else { 1.0_f32 }, if selected { ACCENT } else if in_prog { INFO } else { EDGE }), StrokeKind::Inside);
+                        let swatch = if lit { color(rgb) } else { EDGE };
+                        p.rect_filled(Rect::from_min_size(r.left_top() + vec2(3., 5.), vec2(3.5, r.height() - 11.)), RADIUS, swatch);
                         let dim = look.dim.clamp(0., 1.);
                         if dim > 0.01 {
-                            p.rect_filled(Rect::from_min_max(pos2(r.left() + 4., r.bottom() - 3.), pos2(r.left() + 4. + (r.width() - 8.) * dim, r.bottom() - 1.)), 1., swatch);
+                            p.rect_filled(Rect::from_min_max(pos2(r.left() + 4., r.bottom() - 3.), pos2(r.left() + 4. + (r.width() - 8.) * dim, r.bottom() - 1.)), RADIUS, swatch);
                         }
                         if in_prog {
-                            p.circle_filled(r.right_top() + vec2(-6., 6.), 2.5, AMBER);
+                            p.circle_filled(r.right_top() + vec2(-6., 6.), 2.5, INFO);
                         }
                         let label = format!("{}.{:03}", f.universe, f.address);
-                        p.text(r.center() + vec2(2., -1.), Align2::CENTER_CENTER, label, FontId::monospace(12.), if selected { Color32::WHITE } else { INK });
+                        p.text(r.center() + vec2(2., -1.), Align2::CENTER_CENTER, label, FontId::monospace(12.), INK);
                         let prof_name = &self.show.profiles[f.profile].name;
                         if res.on_hover_text(format!("{}\n{}\nU{} · Ch {}  ·  Dim {:.0}%", f.name, prof_name, f.universe, f.address, dim * 100.)).clicked() {
                             pick = Some(f.id);
@@ -93,16 +93,16 @@ impl Desk {
                 ui.add_space(3.);
                 let (bar, _) = ui.allocate_exact_size(vec2(ui.available_width(), 16.), Sense::hover());
                 let p = ui.painter();
-                p.rect_filled(bar, 4., Color32::from_rgb(12, 14, 20));
+                p.rect_filled(bar, RADIUS, SUNK);
                 for f in self.show.fixtures.iter().filter(|f| f.universe == u) {
                     let span = self.show.profiles[f.profile].channels.len();
                     let x0 = bar.left() + (f.address as f32 - 1.) / 512. * bar.width();
                     let x1 = bar.left() + ((f.address as usize - 1 + span).min(512) as f32) / 512. * bar.width();
                     let slot = Rect::from_min_max(pos2(x0 + 0.5, bar.top() + 2.), pos2((x1 - 0.5).max(x0 + 2.), bar.bottom() - 2.));
                     let selected = self.sel.contains(&f.id);
-                    p.rect_filled(slot, 2., if selected { VIOLET } else { Color32::from_rgb(56, 128, 132) });
+                    p.rect_filled(slot, RADIUS, if selected { ACCENT } else { INFO.gamma_multiply(0.55) });
                 }
-                p.rect_stroke(bar, 4., Stroke::new(1_f32, EDGE), StrokeKind::Inside);
+                p.rect_stroke(bar, RADIUS, Stroke::new(1_f32, EDGE), StrokeKind::Inside);
             });
             ui.add_space(4.);
         }
@@ -234,9 +234,9 @@ impl Desk {
                         let co = color(c);
                         let (r, res) = ui.allocate_exact_size(vec2(142., 46.), Sense::click());
                         let p = ui.painter();
-                        p.rect_filled(r, 6., if editing { Color32::from_rgb(38, 34, 58) } else if res.hovered() { Color32::from_rgb(30, 34, 46) } else { LIFT });
-                        p.rect_stroke(r.shrink(0.5), 6., Stroke::new(if editing { 1.5_f32 } else { 1.0_f32 }, if editing { VIOLET } else if active { co } else { EDGE }), StrokeKind::Inside);
-                        p.rect_filled(Rect::from_min_size(r.left_top() + vec2(3., 6.), vec2(4., r.height() - 12.)), 2., co);
+                        p.rect_filled(r, RADIUS, if editing { ACCENT_TINT } else if res.hovered() { HOVER } else { LIFT });
+                        p.rect_stroke(r.shrink(0.5), RADIUS, Stroke::new(if editing { 1.5_f32 } else { 1.0_f32 }, if editing { ACCENT } else if active { co } else { EDGE }), StrokeKind::Inside);
+                        p.rect_filled(Rect::from_min_size(r.left_top() + vec2(3., 6.), vec2(4., r.height() - 12.)), RADIUS, co);
                         p.text(r.left_top() + vec2(12., 7.), Align2::LEFT_TOP, &name, FontId::proportional(13.), INK);
                         let tag = if active { "ON AIR" } else if flash { "FLASH" } else if chase { "CHASE" } else { "SCENE" };
                         p.text(r.left_bottom() + vec2(12., -6.), Align2::LEFT_BOTTOM, format!("{tag} · {fade:.1}s"), FontId::proportional(10.5), if active { co } else { MUTED });
@@ -303,11 +303,11 @@ impl Desk {
                             PresetKind::Beam => "BEAM",
                             PresetKind::Dimmer => "DIM",
                         };
-                        Frame::new().fill(LIFT).stroke(Stroke::new(1_f32, EDGE)).corner_radius(6.).inner_margin(Margin::symmetric(8, 5)).show(ui, |ui| {
+                        Frame::new().fill(LIFT).stroke(Stroke::new(1_f32, EDGE)).corner_radius(RADIUS).inner_margin(Margin::symmetric(8, 5)).show(ui, |ui| {
                             ui.horizontal(|ui| {
                                 if matches!(pkind, PresetKind::Color | PresetKind::All) {
                                     let (sw, _) = ui.allocate_exact_size(vec2(8., 16.), Sense::hover());
-                                    ui.painter().rect_filled(sw, 2., color(rgb));
+                                    ui.painter().rect_filled(sw, RADIUS, color(rgb));
                                 }
                                 if ui.button(RichText::new(format!("{ktag} · {pname}")).size(12.).color(INK)).clicked() {
                                     act_apply = Some(pid);
@@ -420,7 +420,7 @@ impl Desk {
                         if !looks.is_empty() { self.draft_steps.push(crate::playback::Step { looks, length: 1. }); }
                     }
                     if ui.add_enabled(count > 0, Button::new("Undo step")).clicked() { self.draft_steps.pop(); }
-                    if ui.add_enabled(count >= 2, Button::new("Record chase").fill(PURPLE)).clicked() {
+                    if ui.add_enabled(count >= 2, accent_button("Record chase")).clicked() {
                         let looks = self.draft_steps[0].looks.clone();
                         let color = looks.values().next().map(|p| p.rgb).unwrap_or([160, 95, 232]);
                         let id = self.show.id();
@@ -470,7 +470,7 @@ impl Desk {
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if let Some(i) = self.cue {
                     if let Some(c) = self.show.cues.get(i) {
-                        ui.label(RichText::new(format!("Active: {:02} {}", i + 1, c.name)).size(12.5).strong().color(TEAL));
+                        ui.label(RichText::new(format!("Active: {:02} {}", i + 1, c.name)).size(12.5).strong().color(INFO));
                     }
                 }
             });
@@ -479,7 +479,7 @@ impl Desk {
 
         card(ui, |ui| {
             ui.horizontal_wrapped(|ui| {
-                ui.label(RichText::new(tc(self.playhead, self.show.fps)).monospace().size(24.).color(TEAL));
+                ui.label(RichText::new(tc(self.playhead, self.show.fps)).monospace().size(24.).color(INFO));
                 ui.add_space(8.);
                 if ui.button(if self.tc_run { "Pause clock" } else { "Run timecode" }).clicked() {
                     self.tc_run = !self.tc_run;
@@ -499,7 +499,7 @@ impl Desk {
             let total_dur = self.show.music.as_ref().map_or(total_dur, |m| total_dur.max(m.duration));
             let (tl_rect, tl_res) = ui.allocate_exact_size(vec2(ui.available_width(), 34.), Sense::click_and_drag());
             let p = ui.painter_at(tl_rect);
-            p.rect_filled(tl_rect, 5., Color32::from_rgb(12, 14, 20));
+            p.rect_filled(tl_rect, RADIUS, SUNK);
             let mut sec = 0.0f32;
             let step_s = if total_dur > 180. { 30. } else if total_dur > 60. { 10. } else { 5. };
             while sec <= total_dur {
@@ -515,8 +515,8 @@ impl Desk {
                 let x = tl_rect.left() + (c.at / total_dur).clamp(0., 1.) * tl_rect.width();
                 let col = match c.action {
                     CueAction::Blackout { .. } => ALERT,
-                    CueAction::Strobe { .. } => AMBER,
-                    CueAction::Look => self.show.scene(c.scene).map(|s| color(s.color)).unwrap_or(VIOLET),
+                    CueAction::Strobe { .. } => WARN,
+                    CueAction::Look => self.show.scene(c.scene).map(|s| color(s.color)).unwrap_or(ACCENT),
                 };
                 let active = self.cue == Some(i);
                 p.line_segment([pos2(x, tl_rect.top() + 2.), pos2(x, tl_rect.bottom() - 10.)], Stroke::new(if active { 2.5_f32 } else { 1.5_f32 }, col));
@@ -524,8 +524,8 @@ impl Desk {
                 p.text(pos2(x + 5., tl_rect.top() + 3.), Align2::LEFT_TOP, format!("{:02}", i + 1), FontId::monospace(9.5), if active { Color32::WHITE } else { MUTED });
             }
             let ph_x = tl_rect.left() + (self.playhead / total_dur).clamp(0., 1.) * tl_rect.width();
-            p.line_segment([pos2(ph_x, tl_rect.top()), pos2(ph_x, tl_rect.bottom())], Stroke::new(2_f32, TEAL));
-            p.rect_stroke(tl_rect, 5., Stroke::new(1_f32, EDGE), StrokeKind::Inside);
+            p.line_segment([pos2(ph_x, tl_rect.top()), pos2(ph_x, tl_rect.bottom())], Stroke::new(2_f32, INFO));
+            p.rect_stroke(tl_rect, RADIUS, Stroke::new(1_f32, EDGE), StrokeKind::Inside);
             if (tl_res.clicked() || tl_res.dragged()) && tl_res.interact_pointer_pos().is_some() {
                 let pos = tl_res.interact_pointer_pos().unwrap();
                 self.playhead = ((pos.x - tl_rect.left()) / tl_rect.width()).clamp(0., 1.) * total_dur;
@@ -542,11 +542,11 @@ impl Desk {
             if let Some(t) = &self.show.music {
                 let (r, res) = ui.allocate_exact_size(vec2(ui.available_width(), 42.), Sense::click());
                 let p = ui.painter_at(r);
-                p.rect_filled(r, 4., LIFT);
+                p.rect_filled(r, RADIUS, LIFT);
                 for (i, amp) in t.waveform.iter().enumerate() {
                     let x = r.left() + r.width() * i as f32 / t.waveform.len() as f32;
                     let d = amp * 17.;
-                    p.line_segment([pos2(x, r.center().y - d), pos2(x, r.center().y + d)], Stroke::new(2_f32, VIOLET));
+                    p.line_segment([pos2(x, r.center().y - d), pos2(x, r.center().y + d)], Stroke::new(2_f32, ACCENT));
                 }
                 if res.clicked() { if let Some(pos) = res.interact_pointer_pos() { self.playhead = ((pos.x - r.left()) / r.width() * t.duration).max(0.); self.player.stop(); } }
                 ui.horizontal_wrapped(|ui| {
@@ -668,20 +668,20 @@ impl Desk {
         let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), (ui.available_height() - 115.).clamp(85., 400.)), Sense::hover());
         let p = &self.show.pixels;
         let paint = ui.painter_at(rect);
-        paint.rect_filled(rect, 7., CARD);
-        paint.rect_stroke(rect, 7., Stroke::new(1_f32, EDGE), StrokeKind::Inside);
+        paint.rect_filled(rect, RADIUS, CARD);
+        paint.rect_stroke(rect, RADIUS, Stroke::new(1_f32, EDGE), StrokeKind::Inside);
         let sq = ((rect.width() - 16.) / p.cols as f32).min((rect.height() - 16.) / p.rows as f32);
         let min = rect.center() - vec2(p.cols as f32 * sq, p.rows as f32 * sq) * 0.5;
         for y in 0..p.rows {
             for x in 0..p.cols {
                 let c = p.sample(p.mode, (x as f32 + 0.5) / p.cols as f32, (y as f32 + 0.5) / p.rows as f32, self.beat);
-                paint.rect_filled(Rect::from_min_size(min + vec2(x as f32 * sq, y as f32 * sq), vec2(sq, sq)).shrink((sq * 0.06).clamp(0.5, 3.)), 2., color(c));
+                paint.rect_filled(Rect::from_min_size(min + vec2(x as f32 * sq, y as f32 * sq), vec2(sq, sq)).shrink((sq * 0.06).clamp(0.5, 3.)), (sq * 0.2).min(RADIUS as f32), color(c));
             }
         }
         ui.add_space(6.);
         self.fixture_select(ui);
         ui.horizontal_wrapped(|ui| {
-            if ui.add_enabled(!self.sel.is_empty(), Button::new(RichText::new("Apply to selected fixtures").strong().color(Color32::WHITE)).fill(PURPLE)).clicked() {
+            if ui.add_enabled(!self.sel.is_empty(), accent_button("Apply to selected fixtures")).clicked() {
                 let mode = self.show.pixels.mode;
                 self.edit_lamps(|l| { l.set_fx(12 + mode); l.dim = 1.; });
                 self.notify("Pixel map applied to the selected fixtures.", false);
@@ -694,7 +694,7 @@ impl Desk {
     pub fn outputs_panel(&mut self, ui: &mut Ui) {
         ui.horizontal(|ui| {
             heading(ui, "Outputs");
-            badge(ui, if self.output.enabled() { GREEN } else { MUTED }, if self.output.enabled() { "Transmitting live DMX" } else { "Simulation" });
+            badge(ui, if self.output.enabled() { OK } else { MUTED }, if self.output.enabled() { "Transmitting live DMX" } else { "Simulation" });
         });
         ui.add_space(4.);
         card(ui, |ui| {
@@ -805,7 +805,7 @@ impl Desk {
                 if let Some(ch) = self.park_selected {
                     let is_parked = self.parked.contains_key(&(self.mon_u, ch));
                     let mut val = self.parked.get(&(self.mon_u, ch)).copied().unwrap_or(levels[ch]);
-                    ui.label(RichText::new(format!("Test / Park U{}.Ch {:03}", self.mon_u, ch + 1)).color(if is_parked { AMBER } else { INK }));
+                    ui.label(RichText::new(format!("Test / Park U{}.Ch {:03}", self.mon_u, ch + 1)).color(if is_parked { WARN } else { INK }));
                     if ui.add(Slider::new(&mut val, 0..=255)).changed() {
                         self.parked.insert((self.mon_u, ch), val);
                     }
@@ -814,7 +814,7 @@ impl Desk {
                     if is_parked && ui.small_button("Unpark").clicked() { self.parked.remove(&(self.mon_u, ch)); }
                 }
                 if !self.parked.is_empty() {
-                    badge(ui, AMBER, &format!("{} parked", self.parked.len()));
+                    badge(ui, WARN, &format!("{} parked", self.parked.len()));
                     if ui.small_button("Clear parked").clicked() { self.parked.clear(); }
                 }
             });
@@ -841,13 +841,13 @@ impl Desk {
                         let is_sel = self.park_selected == Some(a);
                         let (r, res) = ui.allocate_exact_size(vec2(w, 38.), Sense::click());
                         let p = ui.painter();
-                        p.rect_filled(r, 4., if is_parked { Color32::from_rgb(46, 34, 14) } else if n > 0 { Color32::from_rgb(24, 30, 42) } else { CARD });
-                        p.rect_stroke(r.shrink(0.5), 4., Stroke::new(if is_sel { 1.5_f32 } else { 1_f32 }, if is_parked { AMBER } else if is_sel { PURPLE } else if n > 0 { Color32::from_rgb(58, 72, 98) } else { EDGE }), StrokeKind::Inside);
+                        p.rect_filled(r, RADIUS, if is_parked { WARN_TINT } else if n > 0 { LIFT } else { CARD });
+                        p.rect_stroke(r.shrink(0.5), RADIUS, Stroke::new(if is_sel { 1.5_f32 } else { 1_f32 }, if is_parked { WARN } else if is_sel { ACCENT } else if n > 0 { EDGE_HI } else { EDGE }), StrokeKind::Inside);
                         if n > 0 {
-                            p.rect_filled(Rect::from_min_max(pos2(r.left() + 1., r.bottom() - 3.), pos2(r.left() + 1. + (w - 2.) * n as f32 / 255., r.bottom() - 1.)), 1., if is_parked { AMBER } else { VIOLET });
+                            p.rect_filled(Rect::from_min_max(pos2(r.left() + 1., r.bottom() - 3.), pos2(r.left() + 1. + (w - 2.) * n as f32 / 255., r.bottom() - 1.)), RADIUS, if is_parked { WARN } else { ACCENT });
                         }
-                        p.text(r.left_top() + vec2(4., 3.), Align2::LEFT_TOP, format!("{:03}", a + 1), FontId::monospace(9.), if is_parked { AMBER } else { MUTED });
-                        p.text(r.center() + vec2(0., 3.), Align2::CENTER_CENTER, n, FontId::monospace(13.), if is_parked { AMBER } else if n > 0 { TEAL } else { MUTED });
+                        p.text(r.left_top() + vec2(4., 3.), Align2::LEFT_TOP, format!("{:03}", a + 1), FontId::monospace(9.), if is_parked { WARN } else { MUTED });
+                        p.text(r.center() + vec2(0., 3.), Align2::CENTER_CENTER, n, FontId::monospace(13.), if is_parked { WARN } else if n > 0 { INFO } else { MUTED });
                         if res.clicked() {
                             self.park_selected = if self.park_selected == Some(a) { None } else { Some(a) };
                         }
@@ -945,8 +945,8 @@ impl Desk {
                 ui.checkbox(&mut self.floor, "Mount on the floor");
                 let span = self.show.profiles[self.patch_profile].channels.len() * self.patch_n;
                 let ok = self.show.patch_ok(self.patch_u, self.patch_a, span, None);
-                ui.colored_label(if ok { TEAL } else { ALERT }, if ok { format!("U{} · channels {}–{}", self.patch_u, self.patch_a, self.patch_a as usize + span - 1) } else { "Overlapping or out-of-range channels".into() });
-                if ui.add_enabled(ok, Button::new("Patch fixtures").fill(PURPLE)).clicked() {
+                ui.colored_label(if ok { INFO } else { ALERT }, if ok { format!("U{} · channels {}–{}", self.patch_u, self.patch_a, self.patch_a as usize + span - 1) } else { "Overlapping or out-of-range channels".into() });
+                if ui.add_enabled(ok, accent_button("Patch fixtures")).clicked() {
                     match self.show.patch(self.patch_profile, &self.patch_name, self.patch_u, self.patch_a, self.patch_n, self.floor) {
                         Ok(ids) => { self.sel = ids.into_iter().collect(); self.inspector = 0; self.show_patch = false; self.notify(format!("Patched {} fixtures.", self.sel.len()), false); }
                         Err(e) => self.notify(e, true),
@@ -994,7 +994,7 @@ impl Desk {
                 if self.overwrite { ui.colored_label(ALERT, "A file already exists at this destination."); }
                 ui.horizontal(|ui| {
                     let label = if self.overwrite { "Replace file" } else if a.writing() { "Save" } else { "Open" };
-                    if ui.add_enabled(!self.filename.trim().is_empty(), Button::new(label).fill(PURPLE)).clicked() {
+                    if ui.add_enabled(!self.filename.trim().is_empty(), accent_button(label)).clicked() {
                         let mut path = PathBuf::from(self.filename.trim());
                         if a.writing() && path.extension().is_none() { path.set_extension(a.ext()); }
                         if let Err(e) = self.do_file(a, path) { self.notify(e, true); }

@@ -40,9 +40,9 @@ impl Desk {
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         if ui.add(
                             Button::new(RichText::new("Blackout").strong().color(if self.black { Color32::WHITE } else { MUTED }))
-                                .fill(if self.black { Color32::from_rgb(172, 46, 62) } else { LIFT })
+                                .fill(if self.black { ALERT_FILL } else { LIFT })
                                 .stroke(Stroke::new(1_f32, if self.black { ALERT } else { EDGE }))
-                                .corner_radius(6.)
+                                .corner_radius(RADIUS)
                                 .min_size(vec2(76., 28.)),
                         ).on_hover_text("Toggle blackout · Space").clicked() {
                             self.black = !self.black;
@@ -50,12 +50,12 @@ impl Desk {
                         }
                         let dmx_on = self.output.enabled();
                         let dmx_label = if dmx_on { "DMX LIVE" } else { "DMX OFF" };
-                        let dmx_col = if dmx_on { GREEN } else { MUTED };
+                        let dmx_col = if dmx_on { OK } else { MUTED };
                         if ui.add(
                             Button::new(RichText::new(dmx_label).size(11.).strong().color(dmx_col))
-                                .fill(if dmx_on { Color32::from_rgb(20, 44, 34) } else { LIFT })
-                                .stroke(Stroke::new(1_f32, if dmx_on { Color32::from_rgb(54, 146, 98) } else { EDGE }))
-                                .corner_radius(6.)
+                                .fill(if dmx_on { OK_TINT } else { LIFT })
+                                .stroke(Stroke::new(1_f32, if dmx_on { OK_EDGE } else { EDGE }))
+                                .corner_radius(RADIUS)
                                 .min_size(vec2(68., 28.)),
                         ).on_hover_text("DMX network status · Click to open Outputs").clicked() {
                             self.tab = 5;
@@ -84,7 +84,7 @@ impl Desk {
         }
         TopBottomPanel::bottom("status").exact_height(27.).frame(Frame::new().fill(PANEL).inner_margin(Margin::symmetric(14, 0))).show(ctx, |ui| {
             ui.horizontal_centered(|ui| {
-                ui.label(RichText::new(">").monospace().size(12.).color(PURPLE).strong());
+                ui.label(RichText::new(">").monospace().size(12.).color(ACCENT_HI).strong());
                 let cmd_w = if width > 1080. { 210. } else if width > 800. { 150. } else { 110. };
                 let cmd_res = ui.add(
                     TextEdit::singleline(&mut self.cmd_input)
@@ -102,7 +102,7 @@ impl Desk {
                 }
                 ui.separator();
                 if !self.msg.is_empty() && (self.msg_error || self.time - self.status_time < 7.) {
-                    ui.colored_label(if self.msg_error { ALERT } else { TEAL }, &self.msg);
+                    ui.colored_label(if self.msg_error { ALERT } else { INFO }, &self.msg);
                 } else {
                     let n = self.show.fixtures.len();
                     let u = self.show.fixtures.iter().map(|f| f.universe).collect::<BTreeSet<_>>().len();
@@ -114,21 +114,21 @@ impl Desk {
                     if let Some(i) = self.cue {
                         if let Some(c) = self.show.cues.get(i) {
                             ui.separator();
-                            ui.label(RichText::new(format!("Cue {:02} · {}", i + 1, c.name)).size(11.5).color(VIOLET));
+                            ui.label(RichText::new(format!("Cue {:02} · {}", i + 1, c.name)).size(11.5).color(ACCENT_HI));
                         }
                     }
                 }
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    ui.label(RichText::new(tc(self.playhead, self.show.fps)).monospace().size(12.).color(if self.tc_run { TEAL } else { MUTED }));
+                    ui.label(RichText::new(tc(self.playhead, self.show.fps)).monospace().size(12.).color(if self.tc_run { INFO } else { MUTED }));
                     small(ui, format!("{} fps", self.preview_fps()));
                     let gpu_on = self.use_gpu && self.gpu.is_some();
-                    badge(ui, if gpu_on { TEAL } else { MUTED }, if gpu_on { "GPU" } else { "CPU" });
+                    badge(ui, if gpu_on { INFO } else { MUTED }, if gpu_on { "GPU" } else { "CPU" });
                     if self.drs_level > 0 && !gpu_on {
-                        ui.label(RichText::new("DRS").monospace().size(10.5).color(AMBER));
+                        ui.label(RichText::new("DRS").monospace().size(10.5).color(WARN));
                     }
                     if self.output.enabled() {
                         ui.separator();
-                        badge(ui, GREEN, &format!("{} · 40 Hz", self.output.protocol.name()));
+                        badge(ui, OK, &format!("{} · 40 Hz", self.output.protocol.name()));
                     }
                     if width > 1060. {
                         ui.separator();
@@ -157,7 +157,7 @@ impl Desk {
                             heading(ui, "Programmer");
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                 if !self.show.programmer.is_empty() {
-                                    ui.label(RichText::new(format!("{} active", self.show.programmer.len())).size(11.).color(AMBER));
+                                    ui.label(RichText::new(format!("{} active", self.show.programmer.len())).size(11.).color(INFO));
                                 }
                             });
                         });
@@ -216,7 +216,7 @@ impl Desk {
             });
             ui.add_space(6.);
             let h = (ui.available_height() - 210.).clamp(80., 185.);
-            fader_v(ui, &mut self.show.master, VIOLET, h);
+            fader_v(ui, &mut self.show.master, ACCENT, h);
             ui.add_space(2.);
             ui.label(RichText::new(format!("{:.0}%", self.show.master * 100.)).monospace().size(13.).strong());
             ui.separator();
@@ -255,7 +255,7 @@ impl Desk {
                 if primary(ui, "GO ›").on_hover_text("Fire next cue").clicked() { self.go(false); }
                 if let Some(i) = self.cue {
                     if let Some(c) = self.show.cues.get(i) {
-                        ui.label(RichText::new(format!("{:02} {}", i + 1, c.name)).size(12.).color(TEAL));
+                        ui.label(RichText::new(format!("{:02} {}", i + 1, c.name)).size(12.).color(INFO));
                     }
                 }
             }
@@ -267,7 +267,7 @@ impl Desk {
             });
         });
         ui.add_space(3.);
-        Frame::new().fill(CARD).stroke(Stroke::new(1_f32, EDGE)).corner_radius(6.).inner_margin(Margin::symmetric(8, 4)).show(ui, |ui| {
+        Frame::new().fill(CARD).stroke(Stroke::new(1_f32, EDGE)).corner_radius(RADIUS).inner_margin(Margin::symmetric(8, 4)).show(ui, |ui| {
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing = vec2(5., 3.);
                 cap(ui, "BEAT FX");
@@ -276,13 +276,14 @@ impl Desk {
                 for b in 0..4 {
                     let on = b == cur_beat;
                     let (led_r, _) = ui.allocate_exact_size(vec2(14., 14.), Sense::hover());
+                    // The pulse stays bright enough for the dark beat number on top.
                     let led_col = if on {
-                        (if b == 0 { TEAL } else { PURPLE }).gamma_multiply(0.55 + 0.45 * beat_pulse)
+                        (if b == 0 { INFO } else { ACCENT }).gamma_multiply(0.75 + 0.25 * beat_pulse)
                     } else {
-                        Color32::from_rgb(36, 40, 52)
+                        HOVER
                     };
                     ui.painter().circle_filled(led_r.center(), 5.5, led_col);
-                    ui.painter().text(led_r.center(), Align2::CENTER_CENTER, b + 1, FontId::monospace(8.5), if on { Color32::WHITE } else { MUTED });
+                    ui.painter().text(led_r.center(), Align2::CENTER_CENTER, b + 1, FontId::monospace(8.5), if on { ON_ACCENT } else { MUTED });
                 }
                 if ui.small_button("Sync 1").on_hover_text("Reset Beat 1 downbeat").clicked() {
                     self.sync_downbeat();
@@ -311,22 +312,22 @@ impl Desk {
                     let fill = if firing {
                         accent.gamma_multiply(0.35)
                     } else if armed {
-                        Color32::from_rgb(44, 38, 22)
+                        WARN_TINT
                     } else {
                         LIFT
                     };
                     let stroke = if firing {
                         accent
                     } else if armed {
-                        AMBER
+                        WARN
                     } else {
                         EDGE
                     };
                     let tag = if armed && !firing { format!("{} •", kind.label()) } else { kind.label().to_owned() };
-                    let btn = Button::new(RichText::new(tag).size(11.5).strong().color(if firing { Color32::WHITE } else if armed { AMBER } else { INK }))
+                    let btn = Button::new(RichText::new(tag).size(11.5).strong().color(if firing { Color32::WHITE } else if armed { WARN } else { INK }))
                         .fill(fill)
                         .stroke(Stroke::new(if firing || armed { 1.4_f32 } else { 1.0_f32 }, stroke))
-                        .corner_radius(5.);
+                        .corner_radius(RADIUS);
                     if ui.add(btn).on_hover_text("Trigger FX quantized to BPM beat").clicked() {
                         self.trigger_fx(kind);
                     }
@@ -353,12 +354,12 @@ impl Desk {
                     let active = self.show.on_air.contains(&id);
                     let co = color(c);
                     let p = ui.painter_at(r);
-                    p.rect_filled(r, 7., if active { Color32::from_rgb((c[0] / 8) + 18, (c[1] / 8) + 20, (c[2] / 8) + 24) } else if res.hovered() { Color32::from_rgb(32, 36, 48) } else { CARD });
-                    p.rect_stroke(r.shrink(0.5), 7., Stroke::new(if active { 1.5_f32 } else { 1.0_f32 }, if active { co } else { EDGE }), StrokeKind::Inside);
-                    p.rect_filled(Rect::from_min_size(r.min + vec2(6., 5.), vec2(r.width() - 12., 3.5)), 2., co);
+                    p.rect_filled(r, RADIUS, if active { Color32::from_rgb(BG.r() + c[0] / 8, BG.g() + c[1] / 8, BG.b() + c[2] / 8) } else if res.hovered() { HOVER } else { CARD });
+                    p.rect_stroke(r.shrink(0.5), RADIUS, Stroke::new(if active { 1.5_f32 } else { 1.0_f32 }, if active { co } else { EDGE }), StrokeKind::Inside);
+                    p.rect_filled(Rect::from_min_size(r.min + vec2(6., 5.), vec2(r.width() - 12., 3.5)), RADIUS, co);
                     let key = KEYS.chars().nth(j).unwrap_or(' ').to_ascii_uppercase();
                     let badge_rect = Rect::from_min_size(r.left_top() + vec2(8., 14.), vec2(18., 16.));
-                    p.rect_filled(badge_rect, 4., Color32::from_rgb(13, 15, 22));
+                    p.rect_filled(badge_rect, RADIUS, SUNK);
                     p.text(badge_rect.center(), Align2::CENTER_CENTER, key, FontId::monospace(10.), if active { co } else { MUTED });
                     if active {
                         p.circle_filled(r.right_top() + vec2(-12., 22.), 3.5, co);
@@ -366,7 +367,7 @@ impl Desk {
                     } else if flash {
                         p.text(r.right_top() + vec2(-8., 16.), Align2::RIGHT_TOP, "FLASH", FontId::monospace(8.5), MUTED);
                     } else if is_chase {
-                        p.text(r.right_top() + vec2(-8., 16.), Align2::RIGHT_TOP, "CHASE", FontId::monospace(8.5), VIOLET);
+                        p.text(r.right_top() + vec2(-8., 16.), Align2::RIGHT_TOP, "CHASE", FontId::monospace(8.5), ACCENT_HI);
                     }
                     let name_galley = p.layout(name.clone(), FontId::proportional(13.5), INK, r.width() - 16.);
                     p.galley(pos2(r.left() + 8., r.bottom() - 22. - name_galley.size().y), name_galley, INK);
@@ -485,7 +486,7 @@ impl Desk {
             }
             if let Some(t) = &self.tex { painter.image(t.id(), r, Rect::from_min_max(Pos2::ZERO, pos2(1., 1.)), Color32::WHITE); }
         }
-        painter.rect_stroke(r.shrink(0.5), 6., Stroke::new(1_f32, EDGE), StrokeKind::Inside);
+        painter.rect_stroke(r.shrink(0.5), RADIUS, Stroke::new(1_f32, EDGE), StrokeKind::Inside);
         let screen = |p: [f32; 2]| r.min + vec2(p[0] * r.width(), p[1] * r.height());
         if let Some(frame) = &self.stage_frame {
             for f in &self.show.fixtures {
@@ -497,8 +498,8 @@ impl Desk {
                         let l = 4.;
                         for (x, y) in [(-1., -1.), (1., -1.), (-1., 1.), (1., 1.)] {
                             let a = xy + vec2(x * s, y * s);
-                            painter.line_segment([a, a - vec2(x * l, 0.)], Stroke::new(1.5_f32, TEAL));
-                            painter.line_segment([a, a - vec2(0., y * l)], Stroke::new(1.5_f32, TEAL));
+                            painter.line_segment([a, a - vec2(x * l, 0.)], Stroke::new(1.5_f32, INFO));
+                            painter.line_segment([a, a - vec2(0., y * l)], Stroke::new(1.5_f32, INFO));
                         }
                     }
                     if self.labels { painter.text(xy + vec2(0., 12.), Align2::CENTER_TOP, &f.name, FontId::proportional(10.), INK); }
@@ -507,7 +508,7 @@ impl Desk {
             if let Some(o) = self.object.and_then(|id| self.show.stage.objects.iter().find(|o| o.id == id)) {
                 if let Some(p) = frame.projection.screen(o.pos) {
                     let at = screen(p);
-                    painter.circle_stroke(at, 9., Stroke::new(1.5_f32, VIOLET));
+                    painter.circle_stroke(at, 9., Stroke::new(1.5_f32, ACCENT));
                     painter.text(at + vec2(12., -2.), Align2::LEFT_CENTER, &o.name, FontId::proportional(12.), INK);
                 }
             }
@@ -518,7 +519,7 @@ impl Desk {
         let center = r.left_bottom() + vec2(37., -32.);
         if let Some(f) = &self.stage_frame {
             if let Some(base) = f.projection.screen(self.camera.target) {
-                for (a, c, t) in [(v(1., 0., 0.), Color32::from_rgb(228, 121, 142), "X"), (v(0., 1., 0.), TEAL, "Y"), (v(0., 0., 1.), Color32::from_rgb(139, 144, 241), "Z")] {
+                for (a, c, t) in [(v(1., 0., 0.), ALERT, "X"), (v(0., 1., 0.), OK, "Y"), (v(0., 0., 1.), INFO, "Z")] {
                     if let Some(q) = f.projection.screen(self.camera.target + a) {
                         let delta = screen(q) - screen(base);
                         let end = center + delta.normalized() * 17.;
@@ -542,7 +543,7 @@ impl Desk {
                 let at = Rect::from_min_size(pos2(right - w, r.top() + 12.), vec2(w, 24.));
                 right -= w + 5.;
                 let on = self.camera.preset == i;
-                if ui.put(at, Button::new(RichText::new(n).size(12.).color(if on { Color32::WHITE } else { INK })).fill(if on { PURPLE } else { Color32::from_rgba_unmultiplied(18, 20, 28, 215) }).corner_radius(5.)).clicked() {
+                if ui.put(at, Button::new(RichText::new(n).size(12.).color(if on { ON_ACCENT } else { INK })).fill(if on { ACCENT } else { PANEL.gamma_multiply_u8(215) }).corner_radius(RADIUS)).clicked() {
                     self.camera.view(i, &self.show.stage);
                 }
             }
@@ -623,7 +624,7 @@ impl Desk {
         if !ctx.input(|i| i.pointer.primary_down()) { self.transform_drag = None; }
         if self.black {
             let b_rect = Rect::from_center_size(r.center_top() + vec2(0., 22.), vec2(110., 24.));
-            painter.rect_filled(b_rect, 5., Color32::from_rgba_unmultiplied(140, 30, 42, 220));
+            painter.rect_filled(b_rect, RADIUS, ALERT_FILL);
             painter.text(b_rect.center(), Align2::CENTER_CENTER, "BLACKOUT", FontId::monospace(13.), Color32::WHITE);
         }
     }
@@ -652,11 +653,11 @@ impl Desk {
         let profile = self.show.profiles[f.profile].clone();
         let live_rgb = self.live.get(&id).copied().unwrap_or(f.home).rendered_rgb();
         let end_addr = (f.address as usize + profile.channels.len().saturating_sub(1)).min(512);
-        Frame::new().fill(CARD).stroke(Stroke::new(1_f32, EDGE)).corner_radius(7.).inner_margin(Margin::same(9)).show(ui, |ui| {
+        Frame::new().fill(CARD).stroke(Stroke::new(1_f32, EDGE)).corner_radius(RADIUS).inner_margin(Margin::same(9)).show(ui, |ui| {
             ui.horizontal(|ui| {
                 let (r, _) = ui.allocate_exact_size(vec2(32., 32.), Sense::hover());
-                ui.painter().rect_filled(r, 6., Color32::from_rgb(36, 30, 56));
-                icon(ui.painter(), r.center(), 20., "Fixture", if live_rgb.iter().copied().max().unwrap_or(0) > 12 { color(live_rgb) } else { VIOLET });
+                ui.painter().rect_filled(r, RADIUS, ACCENT_TINT);
+                icon(ui.painter(), r.center(), 20., "Fixture", if live_rgb.iter().copied().max().unwrap_or(0) > 12 { color(live_rgb) } else { ACCENT });
                 ui.vertical(|ui| {
                     ui.label(RichText::new(if self.sel.len() == 1 { f.name.clone() } else { format!("{} fixtures selected", self.sel.len()) }).size(14.5).strong());
                     small(ui, format!("U{} · {:03}–{:03}  ·  {}", f.universe, f.address, end_addr, profile.kind));
@@ -672,9 +673,9 @@ impl Desk {
             if ui.small_button("0%").on_hover_text("Set dimmer to 0%").clicked() { self.edit_lamps(|l| l.dim = 0.0); }
             if ui.small_button("Locate").on_hover_text("Full white at pan/tilt 0°").clicked() { self.locate_selected(); }
             if ui.small_button("Home").on_hover_text("Reset selected to home values").clicked() { self.home_selected(); }
-            let clear_btn = Button::new(RichText::new(if sel_in_prog { "Clear" } else { "Clear all" }).size(11.5).color(if any_in_prog { AMBER } else { MUTED }))
-                .fill(if any_in_prog { Color32::from_rgb(46, 36, 18) } else { LIFT })
-                .stroke(Stroke::new(1_f32, if any_in_prog { AMBER } else { EDGE }));
+            let clear_btn = Button::new(RichText::new(if sel_in_prog { "Clear" } else { "Clear all" }).size(11.5).color(if any_in_prog { INFO } else { MUTED }))
+                .fill(if any_in_prog { INFO_TINT } else { LIFT })
+                .stroke(Stroke::new(1_f32, if any_in_prog { INFO } else { EDGE }));
             if ui.add_enabled(any_in_prog, clear_btn).on_hover_text("Clear programmer overrides back to active scenes").clicked() {
                 self.clear_programmer();
             }
@@ -694,8 +695,8 @@ impl Desk {
         ui.horizontal(|ui| {
             for c in [[232, 240, 251], [255, 170, 87], [241, 93, 127], [166, 103, 250], [77, 147, 255], [77, 223, 221], [132, 225, 131]] {
                 let (r, res) = ui.allocate_exact_size(vec2(21., 18.), Sense::click());
-                ui.painter().rect_filled(r, 4., color(c));
-                if p.rgb == c { ui.painter().rect_stroke(r, 4., Stroke::new(1.5_f32, Color32::WHITE), StrokeKind::Outside); }
+                ui.painter().rect_filled(r, RADIUS, color(c));
+                if p.rgb == c { ui.painter().rect_stroke(r, RADIUS, Stroke::new(1.5_f32, Color32::WHITE), StrokeKind::Outside); }
                 if res.clicked() { self.edit_lamps(|l| { l.rgb = c; l.preset_color = None; }); }
             }
         });
@@ -708,11 +709,11 @@ impl Desk {
                 for pr in &self.show.presets {
                     let active = p.preset_pos == Some(pr.id) || p.preset_color == Some(pr.id) || p.preset_beam == Some(pr.id);
                     let stroke_col = if matches!(pr.kind, PresetKind::Color | PresetKind::All) {
-                        pr.universal.map_or(PURPLE, |u| color(u.rgb))
-                    } else { TEAL };
-                    let btn = Button::new(RichText::new(&pr.name).size(11.).color(if active { Color32::WHITE } else { INK }))
-                        .fill(if active { Color32::from_rgb(48, 38, 82) } else { LIFT })
-                        .stroke(Stroke::new(1_f32, if active { PURPLE } else { stroke_col.gamma_multiply(0.5) }));
+                        pr.universal.map_or(ACCENT, |u| color(u.rgb))
+                    } else { INFO };
+                    let btn = Button::new(RichText::new(&pr.name).size(11.).color(INK))
+                        .fill(if active { ACCENT_TINT } else { LIFT })
+                        .stroke(Stroke::new(1_f32, if active { ACCENT } else { stroke_col.gamma_multiply(0.5) }));
                     if ui.add(btn).clicked() { apply = Some(pr.id); }
                 }
             });
@@ -784,8 +785,8 @@ impl Desk {
             ui.label("Color wheel");
             ui.horizontal_wrapped(|ui| for (value, c) in profile.wheel.clone() {
                 let (r, res) = ui.allocate_exact_size(vec2(20., 18.), Sense::click());
-                ui.painter().rect_filled(r, 4., Color32::from_rgb(c[0], c[1], c[2]));
-                if p.rgb == c { ui.painter().rect_stroke(r, 4., Stroke::new(2_f32, Color32::WHITE), StrokeKind::Outside); }
+                ui.painter().rect_filled(r, RADIUS, Color32::from_rgb(c[0], c[1], c[2]));
+                if p.rgb == c { ui.painter().rect_stroke(r, RADIUS, Stroke::new(2_f32, Color32::WHITE), StrokeKind::Outside); }
                 if res.on_hover_text(format!("DMX {value}")).clicked() { p.rgb = c; self.edit_lamps(|l| l.rgb = c); }
             });
         }
@@ -804,7 +805,7 @@ impl Desk {
                     let (r, res) = ui.allocate_exact_size(vec2(30., 30.), Sense::click());
                     let selected = if profile.gobos.is_empty() { if shape.is_none() { p.gobo < 8 } else { o.gobo == shape } } else { profile.gobos.iter().any(|g| (g.from..=g.to).contains(&p.gobo) && ((g.from as u16 + g.to as u16) / 2) as u8 == value) };
                     let paint = ui.painter();
-                    paint.rect_filled(r, 5., if selected { Color32::from_rgb(76, 52, 120) } else { Color32::from_rgb(30, 32, 42) });
+                    paint.rect_filled(r, RADIUS, if selected { ACCENT_TINT } else { LIFT });
                     let g = shape.unwrap_or(0);
                     if !scroll {
                         let custom = op::slot_image(profile, value);
@@ -820,10 +821,10 @@ impl Desk {
                         });
                         paint.image(texture.id(), r.shrink(4.), Rect::from_min_max(Pos2::ZERO, pos2(1., 1.)), Color32::WHITE);
                     } else {
-                        paint.text(r.center(), Align2::CENTER_CENTER, "↻", FontId::proportional(15.), TEAL);
+                        paint.text(r.center(), Align2::CENTER_CENTER, "↻", FontId::proportional(15.), INFO);
                     }
-                    if shake { paint.text(r.right_bottom() - vec2(3., 1.), Align2::RIGHT_BOTTOM, "~", FontId::proportional(12.), TEAL); }
-                    if selected { paint.rect_stroke(r, 5., Stroke::new(1.5_f32, VIOLET), StrokeKind::Inside); }
+                    if shake { paint.text(r.right_bottom() - vec2(3., 1.), Align2::RIGHT_BOTTOM, "~", FontId::proportional(12.), INFO); }
+                    if selected { paint.rect_stroke(r, RADIUS, Stroke::new(1.5_f32, ACCENT), StrokeKind::Inside); }
                     let name = if scroll { "Scroll through all".to_string() } else { format!("{}{}", GOBOS[g].1, if shake { " · shake" } else { "" }) };
                     if res.on_hover_text(format!("{name} · DMX {value}")).clicked() { p.gobo = value; self.edit_lamps(|l| l.gobo = value); }
                 }

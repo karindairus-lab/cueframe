@@ -125,7 +125,7 @@ pub fn position_pad(ui: &mut Ui, pan: f32, tilt: f32, pan_range: f32, tilt_range
         ui.horizontal(|ui| {
             ui.label(RichText::new(label).size(13.).color(MUTED));
             if mixed {
-                ui.label(RichText::new("fan").size(9.5).color(VIOLET));
+                ui.label(RichText::new("fan").size(9.5).color(ACCENT_HI));
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 let (_, coarse, fine) = dmx16(value, half * 2.);
@@ -232,25 +232,25 @@ pub fn position_pad(ui: &mut Ui, pan: f32, tilt: f32, pan_range: f32, tilt_range
     // Painting.
     let p = ui.painter();
     let active = res.dragged() || res.hovered();
-    p.rect_filled(pad, 6., Color32::from_rgb(19, 21, 29));
+    p.rect_filled(pad, RADIUS, SUNK);
     // Grid: pan every 45° (bold at 90°), tilt every 15° (bold at 45°).
     let mut g = -hp;
     while g <= hp + 0.01 {
         let x = to_screen(g, 0.).x;
         let major = (g.round() as i32) % 90 == 0;
-        p.line_segment([pos2(x, pad.top()), pos2(x, pad.bottom())], Stroke::new(1.0_f32, if major { Color32::from_rgb(44, 48, 64) } else { Color32::from_rgb(30, 33, 44) }));
+        p.line_segment([pos2(x, pad.top()), pos2(x, pad.bottom())], Stroke::new(1.0_f32, if major { EDGE } else { LIFT }));
         g += 45.;
     }
     let mut g = -ht;
     while g <= ht + 0.01 {
         let y = to_screen(0., g).y;
         let major = (g.round() as i32) % 45 == 0;
-        p.line_segment([pos2(pad.left(), y), pos2(pad.right(), y)], Stroke::new(1.0_f32, if major { Color32::from_rgb(44, 48, 64) } else { Color32::from_rgb(30, 33, 44) }));
+        p.line_segment([pos2(pad.left(), y), pos2(pad.right(), y)], Stroke::new(1.0_f32, if major { EDGE } else { LIFT }));
         g += 15.;
     }
     let c = to_screen(0., 0.);
-    p.line_segment([pos2(c.x, pad.top()), pos2(c.x, pad.bottom())], Stroke::new(1.2_f32, Color32::from_rgb(70, 76, 102)));
-    p.line_segment([pos2(pad.left(), c.y), pos2(pad.right(), c.y)], Stroke::new(1.2_f32, Color32::from_rgb(70, 76, 102)));
+    p.line_segment([pos2(c.x, pad.top()), pos2(c.x, pad.bottom())], Stroke::new(1.2_f32, EDGE_HI));
+    p.line_segment([pos2(pad.left(), c.y), pos2(pad.right(), c.y)], Stroke::new(1.2_f32, EDGE_HI));
     p.text(pad.left_top() + vec2(5., 4.), Align2::LEFT_TOP, format!("+{:.0}° tilt", ht), FontId::proportional(9.), MUTED);
     p.text(pad.left_bottom() + vec2(5., -4.), Align2::LEFT_BOTTOM, format!("−{:.0}°", hp), FontId::proportional(9.), MUTED);
     p.text(pad.right_bottom() + vec2(-5., -4.), Align2::RIGHT_BOTTOM, format!("+{:.0}° pan", hp), FontId::proportional(9.), MUTED);
@@ -271,24 +271,24 @@ pub fn position_pad(ui: &mut Ui, pan: f32, tilt: f32, pan_range: f32, tilt_range
         };
         let pa = (out.pan.unwrap_or(*a) + out.d_pan * pk).clamp(-hp, hp);
         let pb = (out.tilt.unwrap_or(*b) + out.d_tilt * tk).clamp(-ht, ht);
-        p.circle_filled(to_screen(pa, pb), 3.2, Color32::from_rgba_unmultiplied(160, 120, 250, 175));
+        p.circle_filled(to_screen(pa, pb), 3.2, ACCENT.gamma_multiply_u8(175));
     }
     let m = to_screen(shown_pan, shown_tilt);
-    let guide = Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(77, 223, 221, 90));
+    let guide = Stroke::new(1.0_f32, INFO.gamma_multiply_u8(90));
     p.line_segment([pos2(m.x, pad.top()), pos2(m.x, pad.bottom())], guide);
     p.line_segment([pos2(pad.left(), m.y), pos2(pad.right(), m.y)], guide);
-    p.circle_filled(m, if active { 7. } else { 6. }, Color32::from_rgba_unmultiplied(77, 223, 221, 60));
-    p.circle_stroke(m, 6., Stroke::new(2.0_f32, TEAL));
-    p.circle_filled(m, 2., Color32::WHITE);
+    p.circle_filled(m, if active { 7. } else { 6. }, INFO.gamma_multiply_u8(60));
+    p.circle_stroke(m, 6., Stroke::new(2.0_f32, INFO));
+    p.circle_filled(m, 2., INK);
     if let Some(h) = res.hover_pos().filter(|_| !res.dragged()) {
         let (a, b) = from_screen(h);
         p.text(h + vec2(10., -10.), Align2::LEFT_BOTTOM, format!("{:.1}°, {:.1}°", a, b), FontId::monospace(10.), INK);
     }
-    p.rect_stroke(pad, 6., Stroke::new(1.0_f32, if active { TEAL } else { EDGE }), StrokeKind::Inside);
+    p.rect_stroke(pad, RADIUS, Stroke::new(1.0_f32, if active { INFO } else { EDGE }), StrokeKind::Inside);
 
     // Rulers with fine ticks around the current value.
     for (axis, rect, value, half, hot) in [(0, pan_bar, shown_pan, hp, pan_res.hovered() || pan_res.dragged()), (1, tilt_bar, shown_tilt, ht, tilt_res.hovered() || tilt_res.dragged())] {
-        p.rect_filled(rect, 4., Color32::from_rgb(24, 26, 36));
+        p.rect_filled(rect, RADIUS, CARD);
         let mut t = -half;
         while t <= half + 0.01 {
             let f = (t + half) / (2. * half);
@@ -301,17 +301,17 @@ pub fn position_pad(ui: &mut Ui, pan: f32, tilt: f32, pan_range: f32, tilt_range
         let f = (value + half) / (2. * half);
         if axis == 0 {
             let x = rect.left() + f * rect.width();
-            p.rect_filled(Rect::from_min_max(pos2(rect.left(), rect.top() + 2.), pos2(x, rect.top() + 5.)), 2., Color32::from_rgba_unmultiplied(77, 223, 221, 120));
-            p.line_segment([pos2(x, rect.top()), pos2(x, rect.bottom())], Stroke::new(2.0_f32, TEAL));
+            p.rect_filled(Rect::from_min_max(pos2(rect.left(), rect.top() + 2.), pos2(x, rect.top() + 5.)), RADIUS, INFO.gamma_multiply_u8(120));
+            p.line_segment([pos2(x, rect.top()), pos2(x, rect.bottom())], Stroke::new(2.0_f32, INFO));
             let badge = Rect::from_min_size(pos2(rect.left() + 3., rect.top() + 6.), vec2(24., 11.));
-            p.rect_filled(badge, 2., Color32::from_rgba_unmultiplied(18, 20, 28, 210));
+            p.rect_filled(badge, RADIUS, PANEL.gamma_multiply_u8(210));
             p.text(badge.center(), Align2::CENTER_CENTER, "PAN", FontId::proportional(8.), MUTED);
         } else {
             let y = rect.bottom() - f * rect.height();
-            p.rect_filled(Rect::from_min_max(pos2(rect.left() + 3., y), pos2(rect.left() + 7., rect.bottom())), 2., Color32::from_rgba_unmultiplied(77, 223, 221, 120));
-            p.line_segment([pos2(rect.left(), y), pos2(rect.right(), y)], Stroke::new(2.0_f32, TEAL));
+            p.rect_filled(Rect::from_min_max(pos2(rect.left() + 3., y), pos2(rect.left() + 7., rect.bottom())), RADIUS, INFO.gamma_multiply_u8(120));
+            p.line_segment([pos2(rect.left(), y), pos2(rect.right(), y)], Stroke::new(2.0_f32, INFO));
         }
-        p.rect_stroke(rect, 4., Stroke::new(1.0_f32, if hot { TEAL } else { EDGE }), StrokeKind::Inside);
+        p.rect_stroke(rect, RADIUS, Stroke::new(1.0_f32, if hot { INFO } else { EDGE }), StrokeKind::Inside);
     }
 
     // Nudge buttons, wheel step, and multi-fixture Align/Flip helpers.

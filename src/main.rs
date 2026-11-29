@@ -1,3 +1,4 @@
+mod brand;
 mod model;
 mod concert;
 mod legacy;
@@ -42,7 +43,7 @@ static SCENE_ARG:std::sync::OnceLock<String>=std::sync::OnceLock::new();
 fn run(shot:Option<PathBuf>,show:Option<PathBuf>,tab:Option<String>)->Result<(),String>{
     let checked=shot.is_some();let result=Arc::new(Mutex::new(None));let shared=result.clone();
     let size=[1240,790];
-    let mut view=egui::ViewportBuilder::default().with_title("Lumora").with_inner_size(size.map(|n|n as f32)).with_min_inner_size([640.,460.]);
+    let mut view=egui::ViewportBuilder::default().with_title("Lumora").with_inner_size(size.map(|n|n as f32)).with_min_inner_size([640.,460.]).with_icon(brand::window_icon());
     if checked{view=view.with_active(false);
         #[cfg(target_os="windows")]
         {view=view.with_window_level(egui::WindowLevel::AlwaysOnBottom);}
@@ -71,9 +72,10 @@ fn run(shot:Option<PathBuf>,show:Option<PathBuf>,tab:Option<String>)->Result<(),
     if checked{return result.lock().unwrap().take().unwrap_or_else(||Err("The window closed before the picture was available.".into()))}
     Ok(())
 }
-fn main(){let mut args=std::env::args_os().skip(1);let mut shot=None;let mut show=None;let mut tab=None;
-    while let Some(a)=args.next(){if a=="--screenshot"{shot=args.next().map(PathBuf::from);if shot.is_none(){eprintln!("Choose a PNG destination.");std::process::exit(2)}}else if a=="--tab"{tab=args.next().map(|t|t.to_string_lossy().into_owned());}else if a=="--library"{let _=LIBRARY.set(args.next().map(|t|t.to_string_lossy().into_owned()).unwrap_or_default());}else if a=="--select"{let _=SELECT.set(args.next().map(|t|t.to_string_lossy().into_owned()).unwrap_or_default());}else if a=="--scene"{let _=SCENE_ARG.set(args.next().map(|t|t.to_string_lossy().into_owned()).unwrap_or_default());}else if a.to_string_lossy().starts_with("-psn_"){}else{show=Some(PathBuf::from(a));}}
-    if let Err(e)=run(shot,show,tab){eprintln!("{e}");std::process::exit(1)}
+fn main(){let mut args=std::env::args_os().skip(1);let mut shot=None;let mut show=None;let mut tab=None;let mut icon=None;
+    while let Some(a)=args.next(){if a=="--screenshot"{shot=args.next().map(PathBuf::from);if shot.is_none(){eprintln!("Choose a PNG destination.");std::process::exit(2)}}else if a=="--icon"{icon=args.next().map(PathBuf::from);if icon.is_none(){eprintln!("Choose a PNG destination.");std::process::exit(2)}}else if a=="--tab"{tab=args.next().map(|t|t.to_string_lossy().into_owned());}else if a=="--library"{let _=LIBRARY.set(args.next().map(|t|t.to_string_lossy().into_owned()).unwrap_or_default());}else if a=="--select"{let _=SELECT.set(args.next().map(|t|t.to_string_lossy().into_owned()).unwrap_or_default());}else if a=="--scene"{let _=SCENE_ARG.set(args.next().map(|t|t.to_string_lossy().into_owned()).unwrap_or_default());}else if a.to_string_lossy().starts_with("-psn_"){}else{show=Some(PathBuf::from(a));}}
+    let done=match icon{Some(path)=>brand::app_icon_png(&path),None=>run(shot,show,tab)};
+    if let Err(e)=done{eprintln!("{e}");std::process::exit(1)}
 }
 
 #[cfg(test)]

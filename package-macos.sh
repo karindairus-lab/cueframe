@@ -13,8 +13,18 @@ version="${package_id##*@}"
 staging="$(mktemp -d "$PWD/target/package.XXXXXXXX")"
 trap 'rm -rf "$staging"' EXIT
 bundle="$staging/Lumora.app"
-mkdir -p "$bundle/Contents/MacOS" dist
+mkdir -p "$bundle/Contents/MacOS" "$bundle/Contents/Resources" dist
 install -m 755 "$binary" "$bundle/Contents/MacOS/lumora"
+
+# The app draws its own icon; sips scales it to every size iconutil expects.
+iconset="$staging/Lumora.iconset"
+mkdir "$iconset"
+"$binary" --icon "$staging/icon.png"
+for size in 16 32 128 256 512; do
+    sips -z "$size" "$size" "$staging/icon.png" --out "$iconset/icon_${size}x${size}.png" >/dev/null
+    sips -z "$((size * 2))" "$((size * 2))" "$staging/icon.png" --out "$iconset/icon_${size}x${size}@2x.png" >/dev/null
+done
+iconutil -c icns "$iconset" -o "$bundle/Contents/Resources/Lumora.icns"
 
 cat > "$bundle/Contents/Info.plist" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
@@ -24,6 +34,7 @@ cat > "$bundle/Contents/Info.plist" <<EOF
     <key>CFBundleName</key><string>Lumora</string>
     <key>CFBundleIdentifier</key><string>local.lumora.app</string>
     <key>CFBundleExecutable</key><string>lumora</string>
+    <key>CFBundleIconFile</key><string>Lumora</string>
     <key>CFBundlePackageType</key><string>APPL</string>
     <key>CFBundleShortVersionString</key><string>$version</string>
     <key>CFBundleVersion</key><string>$version</string>
@@ -56,6 +67,7 @@ pkgutil --expand-full "$staging/$package" "$staging/expanded"
 payload="$(find "$staging/expanded" -type d -name Lumora.app)"
 cmp "$payload/Contents/Info.plist" "$bundle/Contents/Info.plist"
 cmp "$payload/Contents/MacOS/lumora" "$bundle/Contents/MacOS/lumora"
+cmp "$payload/Contents/Resources/Lumora.icns" "$bundle/Contents/Resources/Lumora.icns"
 codesign --verify --deep --strict "$payload"
 mv -f "$staging/$package" "dist/$package"
 printf '%s\n' "$PWD/dist/$package"
