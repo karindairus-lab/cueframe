@@ -51,7 +51,8 @@ pub fn setup(ctx: &Context) {
     s.visuals.faint_bg_color = LIFT;
     s.visuals.override_text_color = Some(INK);
     // Every widget label is drawn in INK (see above), so state fills behind text stay dark.
-    s.visuals.selection.bg_fill = ACCENT_TINT;
+    // Selected text gets this fill and no stroke, so it also has to stand out from the field.
+    s.visuals.selection.bg_fill = ACCENT_EDGE;
     s.visuals.selection.stroke = Stroke::new(1_f32, ACCENT);
     s.visuals.text_cursor.stroke.color = ACCENT_HI;
     s.visuals.warn_fg_color = WARN;

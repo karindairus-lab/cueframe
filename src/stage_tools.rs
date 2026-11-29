@@ -202,7 +202,7 @@ impl Desk {
                             let text=ui.visuals().text_color();
                             ScrollArea::vertical().id_salt("library_modes").max_height(body_h-60.).auto_shrink([false,false]).show(ui,|ui|for (k,p) in self.library_modes.iter().enumerate(){
                                 let matched=channels==Some(p.channels.len());let open_mode=self.library_mode==Some(k);
-                                let title=RichText::new(format!("{:>3} ch   {}",p.channels.len(),p.name)).color(if matched{crate::style::INFO}else{text});
+                                let title=RichText::new(format!("{:>3} ch   {}",p.channels.len(),p.name)).color(if matched&&!open_mode{crate::style::INFO}else{text});
                                 if ui.selectable_label(open_mode,title).clicked(){self.library_mode=if open_mode{None}else{Some(k)};}
                                 if open_mode{ui.indent(("mode",k),|ui|{
                                     for (n,attr) in p.channels.iter().enumerate(){let label=p.labels.get(n).filter(|l|*l!=attr).cloned().unwrap_or_else(||friendly(attr).to_string());

@@ -102,3 +102,15 @@ fn app_icon_png_keeps_straight_alpha_and_a_margin() {
     assert!(!edge.is_empty());
     for p in edge { for (got, want) in p.0[..3].iter().zip([16u8, 14, 11]) { assert!(got.abs_diff(want) <= 2, "{p:?}"); } }
 }
+
+/// egui paints selected text with `selection.bg_fill` alone, so the fill itself must stand out from the field.
+#[test]
+fn text_selection_is_visible_and_readable() {
+    let c = egui::Context::default();
+    style::setup(&c);
+    let v = c.style().visuals.clone();
+    let seen = contrast(v.selection.bg_fill, v.extreme_bg_color);
+    assert!(seen >= 3., "selection against the field is {seen:.2}:1");
+    let read = contrast(style::INK, v.selection.bg_fill);
+    assert!(read >= 4.5, "INK on the selection is {read:.2}:1");
+}
