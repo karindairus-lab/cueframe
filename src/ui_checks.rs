@@ -748,3 +748,24 @@ fn shift_f_on_show_does_not_strobe() {
     held(&mut d, 0.8, false, vec![]);
     assert!(!d.strobe);
 }
+
+/// Shift pressed while Tab (freeze) or a flash-scene key is already held still strobes on Show:
+/// only a key pressed during Shift makes a chord.
+#[test]
+fn shift_strobes_while_freeze_or_flash_is_held() {
+    for (held_key, what) in [(Key::Tab, "freeze"), (Key::Num8, "flash scene")] {
+        let (mut d, c) = desk(); d.go_to(Screen::Perform);
+        let run = |d: &mut Desk, t: f64, shift: bool, events: Vec<Event>| {
+            let _ = c.run(egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, WIDE)), time: Some(t), events, focused: true,
+                modifiers: if shift { Modifiers::SHIFT } else { Modifiers::NONE }, ..Default::default() }, |ctx| d.ui(ctx));
+        };
+        run(&mut d, 0.1, false, vec![]);
+        run(&mut d, 0.2, false, vec![key(held_key, true, Modifiers::NONE)]);
+        run(&mut d, 0.3, false, vec![]);
+        run(&mut d, 0.4, true, vec![]);
+        if held_key == Key::Tab { assert!(d.freeze.as_ref().is_some_and(|f| f.0), "freeze held"); } else { assert!(d.flash_held.is_some(), "flash held"); }
+        assert!(d.strobe, "Shift while {what} is held must strobe");
+        run(&mut d, 0.5, true, vec![key(Key::F, true, Modifiers::SHIFT)]);
+        assert!(!d.strobe, "a key pressed during Shift is a chord");
+    }
+}

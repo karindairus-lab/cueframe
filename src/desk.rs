@@ -577,7 +577,8 @@ impl Desk{
         let mut out=self.source();
         self.finalize_evaluated(&mut out);
         if self.burst.is_some_and(|(until,_,_,_)|self.time>=until){self.burst=None;}
-        let (shift,chord)=ctx.input(|i|(i.modifiers.shift,!i.keys_down.is_empty()));
+        // Only a key pressed while Shift is down makes a chord; keys already held (Tab freeze, a flash key) do not.
+        let (shift,chord)=ctx.input(|i|(i.modifiers.shift,i.events.iter().any(|e|matches!(e,Event::Key{key,pressed:true,..} if *key!=Key::Tab))));
         if !shift{self.shift_chord=false}else if chord{self.shift_chord=true}
         self.strobe=self.burst.is_some()||self.strobe_pad||self.screen==Screen::Perform&&!self.shift_chord&&ctx.input(|i|i.focused&&i.modifiers.shift&&!i.pointer.any_down())&&!ctx.wants_keyboard_input();
 
