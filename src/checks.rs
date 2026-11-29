@@ -200,23 +200,16 @@ fn fixture_library_loads_a_mode_with_real_channel_homes(){
 }
 
 #[test]
-fn navigation_and_shortcuts_work_via_the_window(){
-    use egui::{Event,Key,Pos2,Rect,Vec2,PointerButton,Modifiers};
+fn space_and_escape_work_via_the_window(){
+    use egui::{Event,Key,Pos2,Rect,Vec2,Modifiers};
     let mut desk=Desk::default();let ctx=egui::Context::default();style::setup(&ctx);
     fn run(d:&mut Desk,c:&egui::Context,t:f64,events:Vec<Event>)->egui::FullOutput{
         c.run(egui::RawInput{screen_rect:Some(Rect::from_min_size(Pos2::ZERO,Vec2::new(1240.,790.))),time:Some(t),events,focused:true,..Default::default()},|ctx|d.ui(ctx))
     }
-    let mut time=0.;let mut screen=run(&mut desk,&ctx,time,vec![]);
-    use crate::mode::Screen;
-    for target in [Screen::Cues,Screen::Looks,Screen::Stage,Screen::Patch,Screen::Pixels,Screen::Midi,Screen::Output,Screen::Remote,Screen::Perform]{let name=target.label();let at=screen.shapes.iter().find_map(|s|{
-        if let egui::Shape::Text(t)=&s.shape {if t.galley.text()==name&&t.pos.y<53.{return Some(t.pos+t.galley.size()/2.)}}None
-    }).unwrap_or_else(||panic!("Missing navigation for {name}"));time+=0.15;
-        run(&mut desk,&ctx,time,vec![Event::PointerMoved(at),Event::PointerButton{pos:at,button:PointerButton::Primary,pressed:true,modifiers:Modifiers::NONE}]);time+=0.15;
-        screen=run(&mut desk,&ctx,time,vec![Event::PointerButton{pos:at,button:PointerButton::Primary,pressed:false,modifiers:Modifiers::NONE}]);assert_eq!(desk.screen,target,"{name}");
-    }
+    let scene=desk.show.scenes[0].id;desk.switch_scene(scene,true,Some(0.));run(&mut desk,&ctx,0.,vec![]);assert!(!desk.show.on_air.is_empty());
     let press=|key|Event::Key{key,physical_key:None,pressed:true,repeat:false,modifiers:Modifiers::NONE};
-    run(&mut desk,&ctx,time+0.1,vec![press(Key::Space)]);assert!(desk.black);assert!(desk.live.values().all(|p|p.dim==0.));
-    run(&mut desk,&ctx,time+0.2,vec![press(Key::Escape)]);assert!(desk.show.on_air.is_empty());
+    run(&mut desk,&ctx,0.1,vec![press(Key::Space)]);assert!(desk.black);assert!(desk.live.values().all(|p|p.dim==0.));
+    run(&mut desk,&ctx,0.2,vec![press(Key::Escape)]);assert!(desk.show.on_air.is_empty());
 }
 
 #[test]

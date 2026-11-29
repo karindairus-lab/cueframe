@@ -17,6 +17,7 @@ mod style;
 mod mode;
 mod desk;
 mod workspace;
+mod shell;
 mod position_pad;
 mod console;
 mod offscreen;
@@ -41,9 +42,8 @@ impl eframe::App for Window{
 static SELECT:std::sync::OnceLock<String>=std::sync::OnceLock::new();
 static LIBRARY:std::sync::OnceLock<String>=std::sync::OnceLock::new();
 static SCENE_ARG:std::sync::OnceLock<String>=std::sync::OnceLock::new();
-fn run(shot:Option<PathBuf>,show:Option<PathBuf>,tab:Option<String>)->Result<(),String>{
+fn run(shot:Option<PathBuf>,show:Option<PathBuf>,tab:Option<String>,size:[usize;2])->Result<(),String>{
     let checked=shot.is_some();let result=Arc::new(Mutex::new(None));let shared=result.clone();
-    let size=[1240,790];
     let mut view=egui::ViewportBuilder::default().with_title("Lumora").with_inner_size(size.map(|n|n as f32)).with_min_inner_size([640.,460.]).with_icon(brand::window_icon());
     if checked{view=view.with_active(false);
         #[cfg(target_os="windows")]
@@ -73,9 +73,11 @@ fn run(shot:Option<PathBuf>,show:Option<PathBuf>,tab:Option<String>)->Result<(),
     if checked{return result.lock().unwrap().take().unwrap_or_else(||Err("The window closed before the picture was available.".into()))}
     Ok(())
 }
-fn main(){let mut args=std::env::args_os().skip(1);let mut shot=None;let mut show=None;let mut tab=None;let mut icon=None;
-    while let Some(a)=args.next(){if a=="--screenshot"{shot=args.next().map(PathBuf::from);if shot.is_none(){eprintln!("Choose a PNG destination.");std::process::exit(2)}}else if a=="--icon"{icon=args.next().map(PathBuf::from);if icon.is_none(){eprintln!("Choose a PNG destination.");std::process::exit(2)}}else if a=="--tab"{tab=args.next().map(|t|t.to_string_lossy().into_owned());}else if a=="--library"{let _=LIBRARY.set(args.next().map(|t|t.to_string_lossy().into_owned()).unwrap_or_default());}else if a=="--select"{let _=SELECT.set(args.next().map(|t|t.to_string_lossy().into_owned()).unwrap_or_default());}else if a=="--scene"{let _=SCENE_ARG.set(args.next().map(|t|t.to_string_lossy().into_owned()).unwrap_or_default());}else if a.to_string_lossy().starts_with("-psn_"){}else{show=Some(PathBuf::from(a));}}
-    let done=match icon{Some(path)=>brand::app_icon_png(&path),None=>run(shot,show,tab)};
+/// Reads `WxH` for `--size`, raised to the 640×460 minimum window.
+fn parse_size(s:&str)->Option<[usize;2]>{let (w,h)=s.trim().split_once(['x','X'])?;Some([w.trim().parse::<usize>().ok()?.max(640),h.trim().parse::<usize>().ok()?.max(460)])}
+fn main(){let mut args=std::env::args_os().skip(1);let mut shot=None;let mut show=None;let mut tab=None;let mut icon=None;let mut size=[1240,790];
+    while let Some(a)=args.next(){if a=="--screenshot"{shot=args.next().map(PathBuf::from);if shot.is_none(){eprintln!("Choose a PNG destination.");std::process::exit(2)}}else if a=="--icon"{icon=args.next().map(PathBuf::from);if icon.is_none(){eprintln!("Choose a PNG destination.");std::process::exit(2)}}else if a=="--size"{size=match args.next().and_then(|t|parse_size(&t.to_string_lossy())){Some(s)=>s,None=>{eprintln!("Give the window size as WxH, for example 1240x790.");std::process::exit(2)}}}else if a=="--tab"{tab=args.next().map(|t|t.to_string_lossy().into_owned());}else if a=="--library"{let _=LIBRARY.set(args.next().map(|t|t.to_string_lossy().into_owned()).unwrap_or_default());}else if a=="--select"{let _=SELECT.set(args.next().map(|t|t.to_string_lossy().into_owned()).unwrap_or_default());}else if a=="--scene"{let _=SCENE_ARG.set(args.next().map(|t|t.to_string_lossy().into_owned()).unwrap_or_default());}else if a.to_string_lossy().starts_with("-psn_"){}else{show=Some(PathBuf::from(a));}}
+    let done=match icon{Some(path)=>brand::app_icon_png(&path),None=>run(shot,show,tab,size)};
     if let Err(e)=done{eprintln!("{e}");std::process::exit(1)}
 }
 

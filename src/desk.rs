@@ -617,6 +617,8 @@ impl Desk{
     pub fn go_to(&mut self,screen:Screen){
         self.screen=screen;self.last_screen[screen.mode() as usize]=screen;
         self.transform_drag=None;self.strobe_pad=false;self.freeze_pad=false;
+        // Full view hides the rail and the top bar; it only exists on screens with a stage.
+        if !screen.has_stage(){self.big=false;}
         match screen{Screen::Stage=>{self.tool=1;self.inspector=1;self.sidebar=true;}Screen::Looks=>{self.tool=0;self.sidebar=true;}Screen::Perform=>self.tool=0,_=>{}}
     }
     /// Opens the screen last used in a mode.

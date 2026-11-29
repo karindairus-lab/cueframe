@@ -6,8 +6,6 @@ pub enum Mode { Build, Program, Show, Setup }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Screen { Stage, Patch, Looks, Cues, Pixels, Perform, Output, Midi, Remote }
 
-// `label` and `screens` feed the mode rail that replaces the top navigation.
-#[allow(dead_code)]
 impl Mode {
     pub fn label(self) -> &'static str {
         match self { Mode::Build => "Build", Mode::Program => "Program", Mode::Show => "Show", Mode::Setup => "Setup" }
@@ -19,6 +17,7 @@ impl Mode {
 }
 
 impl Screen {
+    #[cfg_attr(not(test), allow(dead_code))]
     pub const ALL: [Screen; 9] = [Screen::Stage, Screen::Patch, Screen::Looks, Screen::Cues, Screen::Pixels, Screen::Perform, Screen::Output, Screen::Midi, Screen::Remote];
     pub fn mode(self) -> Mode {
         use Screen::*;

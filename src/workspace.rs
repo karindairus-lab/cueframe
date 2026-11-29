@@ -1,217 +1,8 @@
 use crate::{desk::*, mode::{Mode, Screen}, model::*, style::*};
 use eframe::egui::*;
-use std::collections::BTreeSet;
 
 impl Desk {
-    pub fn chrome(&mut self, ctx: &Context) {
-        let width = ctx.screen_rect().width();
-        if !self.big {
-            TopBottomPanel::top("global_header").exact_height(53.).frame(Frame::new().fill(PANEL).stroke(Stroke::new(1_f32, EDGE)).inner_margin(Margin::symmetric(14, 0))).show(ctx, |ui| {
-                ui.horizontal_centered(|ui| {
-                    brand(ui);
-                    if width >= 1140. { ui.add_space(6.); self.navigation(ui, false); }
-                    ui.add_space(4.);
-                    ui.separator();
-                    ui.add_space(4.);
-                    let raw_doc = if self.dirty { format!("{} *", self.show.name) } else { self.show.name.clone() };
-                    let doc: String = if raw_doc.chars().count() > 14 {
-                        format!("{}…", raw_doc.chars().take(13).collect::<String>())
-                    } else {
-                        raw_doc.clone()
-                    };
-                    ui.menu_button(RichText::new(format!("{doc}  ▾")).size(13.5).color(INK), |ui| {
-                        ui.set_min_width(185.);
-                        for (name, act) in [("New show", Replace::Empty), ("Open show…", Replace::Open), ("Open example", Replace::Demo), ("Open festival 100K (296 fixtures)", Replace::Concert)] {
-                            if ui.button(name).clicked() { ui.close_menu(); self.replace(act, ctx, false); }
-                        }
-                        ui.separator();
-                        if ui.button("Save show").clicked() { ui.close_menu(); self.save_current(); }
-                        if ui.button("Save as…").clicked() { ui.close_menu(); self.ask_file(FileAction::Save); }
-                        ui.separator();
-                        for (name, a) in [("Export client stage…", FileAction::Client), ("Export patch…", FileAction::Patch), ("Export stage image…", FileAction::View), ("Export show report…", FileAction::Report)] {
-                            if ui.button(name).clicked() { ui.close_menu(); self.ask_file(a); }
-                        }
-                        ui.separator();
-                        if ui.button("Undo").clicked() { ui.close_menu(); self.undo(false); }
-                        if ui.button("Redo").clicked() { ui.close_menu(); self.undo(true); }
-                        if self.source_path.is_some() && ui.button("Import report").clicked() { ui.close_menu(); self.import_report = true; }
-                        if ui.button("Controls").clicked() { ui.close_menu(); self.help = true; }
-                    });
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if ui.add(
-                            Button::new(RichText::new("Blackout").strong().color(if self.black { Color32::WHITE } else { MUTED }))
-                                .fill(if self.black { ALERT_FILL } else { LIFT })
-                                .stroke(Stroke::new(1_f32, if self.black { ALERT } else { EDGE }))
-                                .corner_radius(RADIUS)
-                                .min_size(vec2(76., 28.)),
-                        ).on_hover_text("Toggle blackout · Space").clicked() {
-                            self.black = !self.black;
-                            self.force_redraw = true;
-                        }
-                        let dmx_on = self.output.enabled();
-                        let dmx_label = if dmx_on { "DMX LIVE" } else { "DMX OFF" };
-                        let dmx_col = if dmx_on { OK } else { MUTED };
-                        if ui.add(
-                            Button::new(RichText::new(dmx_label).size(11.).strong().color(dmx_col))
-                                .fill(if dmx_on { OK_TINT } else { LIFT })
-                                .stroke(Stroke::new(1_f32, if dmx_on { OK_EDGE } else { EDGE }))
-                                .corner_radius(RADIUS)
-                                .min_size(vec2(68., 28.)),
-                        ).on_hover_text("DMX network status · Click to open Output").clicked() {
-                            self.go_to(Screen::Output);
-                        }
-                        if width >= 1360. {
-                            if ui.button("Save").clicked() { self.save_current(); }
-                            if ui.button("Open…").clicked() { self.replace(Replace::Open, ctx, false); }
-                        } else if width > 605. && width < 1140. {
-                            ui.separator();
-                            ui.monospace(format!("{:3}%", (self.show.master * 100.).round() as i32));
-                            ui.spacing_mut().slider_width = 78.;
-                            ui.add(Slider::new(&mut self.show.master, 0.0..=1.0).show_value(false)).on_hover_text("Grand master");
-                            small(ui, "Master");
-                        }
-                    });
-                });
-            });
-            if width < 1140. {
-                TopBottomPanel::top("tabs").exact_height(42.).frame(Frame::new().fill(PANEL).inner_margin(Margin::symmetric(12, 0))).show(ctx, |ui| {
-                    ui.horizontal_centered(|ui| {
-                        ui.spacing_mut().item_spacing.x = 3.;
-                        self.navigation(ui, width < 830.);
-                    });
-                });
-            }
-        }
-        TopBottomPanel::bottom("status").exact_height(27.).frame(Frame::new().fill(PANEL).inner_margin(Margin::symmetric(14, 0))).show(ctx, |ui| {
-            ui.horizontal_centered(|ui| {
-                ui.label(RichText::new(">").monospace().size(12.).color(ACCENT_HI).strong());
-                let cmd_w = if width > 1080. { 210. } else if width > 800. { 150. } else { 110. };
-                let cmd_res = ui.add(
-                    TextEdit::singleline(&mut self.cmd_input)
-                        .desired_width(cmd_w)
-                        .font(FontId::monospace(11.))
-                        .hint_text("fix 1..4 at 80  [/]"),
-                );
-                if self.cmd_focus { cmd_res.request_focus(); self.cmd_focus = false; }
-                if cmd_res.lost_focus() && ctx.input(|i| i.key_pressed(Key::Enter)) {
-                    let raw = self.cmd_input.clone();
-                    match self.run_command_line(&raw) {
-                        Ok(msg) => { self.cmd_input.clear(); self.notify(msg, false); }
-                        Err(err) => self.notify(err, true),
-                    }
-                }
-                ui.separator();
-                if !self.msg.is_empty() && (self.msg_error || self.time - self.status_time < 7.) {
-                    ui.colored_label(if self.msg_error { ALERT } else { INFO }, &self.msg);
-                } else {
-                    let n = self.show.fixtures.len();
-                    let u = self.show.fixtures.iter().map(|f| f.universe).collect::<BTreeSet<_>>().len();
-                    small(ui, format!("{n} fixtures · {u} universes"));
-                    if width > 920. {
-                        ui.separator();
-                        small(ui, format!("{} × {} m stage", self.show.stage.width, self.show.stage.depth));
-                    }
-                    if let Some(i) = self.cue {
-                        if let Some(c) = self.show.cues.get(i) {
-                            ui.separator();
-                            ui.label(RichText::new(format!("Cue {:02} · {}", i + 1, c.name)).size(11.5).color(ACCENT_HI));
-                        }
-                    }
-                }
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    ui.label(RichText::new(tc(self.playhead, self.show.fps)).monospace().size(12.).color(if self.tc_run { INFO } else { MUTED }));
-                    small(ui, format!("{} fps", self.preview_fps()));
-                    let gpu_on = self.use_gpu && self.gpu.is_some();
-                    badge(ui, if gpu_on { INFO } else { MUTED }, if gpu_on { "GPU" } else { "CPU" });
-                    if self.drs_level > 0 && !gpu_on {
-                        ui.label(RichText::new("DRS").monospace().size(10.5).color(WARN));
-                    }
-                    if self.output.enabled() {
-                        ui.separator();
-                        badge(ui, OK, &format!("{} · 40 Hz", self.output.protocol.name()));
-                    }
-                    if width > 1060. {
-                        ui.separator();
-                        small(ui, concat!("Lumora by ", env!("CARGO_PKG_AUTHORS")));
-                    }
-                });
-            });
-        });
-        if self.screen == Screen::Perform && !self.big && width > 975. {
-            SidePanel::right("live_master").exact_width((width * 0.095).clamp(118., 142.)).frame(Frame::new().fill(PANEL).inner_margin(Margin::symmetric(9, 10))).show(ctx, |ui| {
-                self.master_panel(ui);
-            });
-        } else {
-            self.freeze_pad = false;
-            self.strobe_pad = false;
-        }
-        let programming = self.screen.mode() == Mode::Program;
-        let inspector = (self.screen == Screen::Stage || programming) && !self.big && self.sidebar && width > 760.;
-        if inspector {
-            SidePanel::right("inspector")
-                .resizable(true)
-                .default_width(if programming { (width * 0.23).clamp(260., 420.) } else { 290. })
-                .width_range(236.0..=460.)
-                .frame(Frame::new().fill(PANEL).inner_margin(Margin::symmetric(12, 10)))
-                .show(ctx, |ui| {
-                    if programming {
-                        ui.horizontal(|ui| {
-                            heading(ui, "Programmer");
-                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                if !self.show.programmer.is_empty() {
-                                    ui.label(RichText::new(format!("{} active", self.show.programmer.len())).size(11.).color(INFO));
-                                }
-                            });
-                        });
-                        ui.add_space(4.);
-                        self.fixture_select(ui);
-                        ui.separator();
-                        ScrollArea::vertical().id_salt("live_inspect").show(ui, |ui| self.fixture_inspector(ui));
-                    } else {
-                        self.inspector_panel(ui);
-                    }
-                });
-        }
-        if !self.big && self.screen == Screen::Perform {
-            let height = ctx.available_rect().height();
-            TopBottomPanel::bottom("scenes_dock")
-                .resizable(true)
-                .default_height((height * 0.36).clamp(185., 275.))
-                .height_range(155.0..=(height * 0.56).max(155.))
-                .frame(Frame::new().fill(PANEL).inner_margin(Margin::symmetric(12, 8)))
-                .show(ctx, |ui| self.scene_dock(ui));
-        }
-        if !self.big && self.screen == Screen::Looks {
-            // Interim workbench until the Program layout lands: the scene bank, plus the
-            // programmer when the side panel is hidden.
-            let height = ctx.available_rect().height();
-            TopBottomPanel::bottom("looks_workbench")
-                .resizable(true)
-                .default_height((height * 0.42).clamp(220., 360.))
-                .height_range(155.0..=(height * 0.7).max(155.))
-                .frame(Frame::new().fill(PANEL).inner_margin(Margin::symmetric(12, 8)))
-                .show(ctx, |ui| if inspector { ScrollArea::vertical().id_salt("looks_bank").show(ui, |ui| self.looks_panel(ui)); } else { self.live_panel(ui) });
-        }
-        CentralPanel::default().frame(panel(BG, if matches!(self.screen, Screen::Stage | Screen::Looks | Screen::Perform) { 8 } else { 16 })).show(ctx, |ui| {
-            match self.screen {
-                Screen::Stage | Screen::Looks | Screen::Perform => self.stage_panel(ui),
-                Screen::Patch => self.patch_panel(ui),
-                Screen::Cues => self.cues_panel(ui),
-                Screen::Pixels => self.pixels_panel(ui),
-                Screen::Midi => { heading(ui, "MIDI"); self.midi_panel(ui); }
-                // Remote draws the outputs panel until the Setup screens are split.
-                Screen::Output | Screen::Remote => self.outputs_panel(ui),
-            }
-        });
-    }
-
-    fn navigation(&mut self, ui: &mut Ui, compact: bool) {
-        for s in Screen::ALL {
-            if tab(ui, s.label(), self.screen == s, compact).clicked() { self.go_to(s); }
-        }
-    }
-
-    fn master_panel(&mut self, ui: &mut Ui) {
+    pub(crate) fn master_panel(&mut self, ui: &mut Ui) {
         ui.vertical_centered(|ui| {
             cap(ui, "MASTER");
             ui.add_space(4.);
@@ -245,7 +36,7 @@ impl Desk {
         });
     }
 
-    fn scene_dock(&mut self, ui: &mut Ui) {
+    pub(crate) fn scene_dock(&mut self, ui: &mut Ui) {
         ui.set_min_height(ui.max_rect().height());
         ui.horizontal(|ui| {
             ui.label(RichText::new("Scenes").size(15.5).strong());
@@ -399,12 +190,14 @@ impl Desk {
         });
     }
 
-    fn stage_panel(&mut self, ui: &mut Ui) {
+    pub(crate) fn stage_panel(&mut self, ui: &mut Ui) {
         let ctx = ui.ctx().clone();
         let narrow = ui.available_width() < 600.;
         let mode = self.screen.mode();
         let building = mode != Mode::Program && mode != Mode::Show;
-        ui.horizontal_wrapped(|ui| {
+        // In full view the floating Blackout sits in the top-right corner; the toolbar wraps before it.
+        let toolbar = if self.big { (ui.available_width() - 100.).max(160.) } else { ui.available_width() };
+        ui.allocate_ui_with_layout(vec2(toolbar, 0.), Layout::left_to_right(Align::Center).with_main_wrap(true), |ui| {
             for (i, n) in ["Orbit", "Move", "Aim", "Rotate"].iter().enumerate() {
                 let offered = match mode { Mode::Program => i == 0 || i == 2, Mode::Show => i == 0, _ => true };
                 if offered && pill(ui, n, self.tool == i).clicked() { self.tool = i; }

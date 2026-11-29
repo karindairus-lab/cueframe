@@ -201,22 +201,17 @@ fn every_screen_draws_wide_and_narrow() {
     }
 }
 
+/// Show has no command line: `/` there focuses nothing, and nothing grabs focus after leaving.
+/// (Tab while typing on Show is covered with the BPM field below.)
 #[test]
-fn tab_while_typing_on_show_neither_freezes_nor_reaches_output() {
+fn slash_on_show_opens_no_command_line() {
     let (mut d, c) = desk(); d.go_to(Screen::Perform);
     frame(&mut d, &c, WIDE, 0.1, vec![]);
-    d.cmd_focus = true;
-    frame(&mut d, &c, WIDE, 0.2, vec![]); frame(&mut d, &c, WIDE, 0.3, vec![]);
-    assert!(c.wants_keyboard_input());
-    let (on_air, black) = (d.show.on_air.clone(), d.black);
-    frame(&mut d, &c, WIDE, 0.4, vec![key(Key::Tab, true, Modifiers::NONE)]);
-    frame(&mut d, &c, WIDE, 0.5, vec![]);
-    for (t, k) in [(0.6, Key::Num8), (0.7, Key::Num2), (0.8, Key::Space)] {
-        frame(&mut d, &c, WIDE, t, vec![key(k, true, Modifiers::NONE)]);
-        frame(&mut d, &c, WIDE, t + 0.05, vec![key(k, false, Modifiers::NONE)]);
-    }
-    assert!(!d.freeze.as_ref().is_some_and(|f| f.0));
-    assert_eq!(d.show.on_air, on_air); assert!(d.flash_held.is_none()); assert_eq!(d.black, black);
+    frame(&mut d, &c, WIDE, 0.2, vec![key(Key::Slash, true, Modifiers::NONE)]);
+    frame(&mut d, &c, WIDE, 0.3, vec![]);
+    assert!(!c.wants_keyboard_input()); assert!(!d.cmd_focus);
+    d.go_to(Screen::Looks); frame(&mut d, &c, WIDE, 0.4, vec![]); frame(&mut d, &c, WIDE, 0.5, vec![]);
+    assert!(!c.wants_keyboard_input());
 }
 
 #[test]
@@ -246,10 +241,89 @@ fn tab_while_editing_bpm_on_show_does_not_freeze_or_fire() {
     let (on_air, black) = (d.show.on_air.clone(), d.black);
     frame(&mut d, &c, WIDE, 0.5, vec![key(Key::Tab, true, Modifiers::NONE)]);
     frame(&mut d, &c, WIDE, 0.6, vec![]);
-    for (t, k) in [(0.7, Key::Num8), (0.8, Key::Space)] {
+    for (t, k) in [(0.7, Key::Num8), (0.75, Key::Num2), (0.8, Key::Space)] {
         frame(&mut d, &c, WIDE, t, vec![key(k, true, Modifiers::NONE)]);
         frame(&mut d, &c, WIDE, t + 0.05, vec![key(k, false, Modifiers::NONE)]);
     }
     assert!(!d.freeze.as_ref().is_some_and(|f| f.0));
     assert_eq!(d.show.on_air, on_air); assert!(d.flash_held.is_none()); assert_eq!(d.black, black);
+}
+
+pub(super) fn texts(out: &egui::FullOutput) -> Vec<(String, Rect)> {
+    fn walk(s: &egui::Shape, clip: Rect, v: &mut Vec<(String, Rect)>) {
+        match s {
+            egui::Shape::Text(t) => { let r = Rect::from_min_size(t.pos, t.galley.size()); if clip.intersects(r) { v.push((t.galley.text().to_owned(), r)); } }
+            egui::Shape::Vec(all) => for s in all { walk(s, clip, v) },
+            _ => {}
+        }
+    }
+    let mut v = vec![]; for s in &out.shapes { walk(&s.shape, s.clip_rect, &mut v); } v
+}
+fn click(d: &mut Desk, c: &egui::Context, t: &mut f64, label: &str) {
+    *t += 0.1; let out = frame(d, c, WIDE, *t, vec![]);
+    let at = texts(&out).into_iter().find(|(s, r)| s == label && r.left() < 80.).unwrap_or_else(|| panic!("missing {label}")).1.center();
+    let press = |p| Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed: p, modifiers: Modifiers::NONE };
+    *t += 0.1; frame(d, c, WIDE, *t, vec![Event::PointerMoved(at), press(true)]);
+    *t += 0.1; frame(d, c, WIDE, *t, vec![press(false)]);
+}
+
+#[test]
+fn rail_navigates_modes_and_screens() {
+    let (mut d, c) = desk(); let mut t = 0.;
+    for (label, screen) in [("Build", Screen::Stage), ("Patch", Screen::Patch), ("Program", Screen::Looks), ("Cues", Screen::Cues),
+        ("Pixels", Screen::Pixels), ("Show", Screen::Perform), ("Setup", Screen::Output), ("MIDI", Screen::Midi), ("Remote", Screen::Remote)] {
+        click(&mut d, &c, &mut t, label); assert_eq!(d.screen, screen, "{label}");
+    }
+}
+
+#[test]
+fn blackout_is_on_every_screen_including_full_view() {
+    for size in [WIDE, Vec2::new(640., 460.)] {
+        for screen in Screen::ALL {
+            for big in [false, true] {
+                let (mut d, c) = desk(); d.go_to(screen); d.big = big;
+                frame(&mut d, &c, size, 0.1, vec![]); let out = frame(&mut d, &c, size, 0.2, vec![]);
+                assert!(texts(&out).iter().any(|(s, r)| s == "Blackout" && Rect::from_min_size(Pos2::ZERO, size).contains_rect(*r)), "{screen:?} {size:?} big={big}");
+            }
+        }
+    }
+}
+
+#[test]
+fn full_view_ends_on_screens_without_a_stage() {
+    let (mut d, c) = desk();
+    d.go_to(Screen::Patch); d.go_to(Screen::Looks); d.big = true;
+    frame(&mut d, &c, WIDE, 0.1, vec![key(Key::Num1, true, Modifiers::COMMAND)]);
+    assert_eq!(d.screen, Screen::Patch); assert!(!d.big);
+    d.big = true; d.go_to(Screen::Stage); assert!(d.big);
+    frame(&mut d, &c, WIDE, 0.2, vec![key(Key::Comma, true, Modifiers::COMMAND)]);
+    assert_eq!(d.screen.mode(), Mode::Setup); assert!(!d.big);
+}
+
+/// At the minimum height with labels shown, every rail entry of every mode stays in the window.
+#[test]
+fn rail_fits_at_the_minimum_height() {
+    let size = Vec2::new(900., 460.);
+    for (mode, labels) in [(Mode::Build, &["Build", "Stage", "Patch", "Program", "Show", "Setup"][..]),
+        (Mode::Program, &["Build", "Program", "Looks", "Cues", "Pixels", "Show", "Setup"][..]), (Mode::Show, &["Build", "Program", "Show", "Setup"][..]),
+        (Mode::Setup, &["Build", "Program", "Show", "Setup", "Output", "MIDI", "Remote"][..])] {
+        let (mut d, c) = desk(); d.go_mode(mode);
+        frame(&mut d, &c, size, 0.1, vec![]); let out = frame(&mut d, &c, size, 0.2, vec![]);
+        let all = texts(&out);
+        for l in labels {
+            assert!(all.iter().any(|(s, r)| s == l && r.left() < 80. && Rect::from_min_size(Pos2::ZERO, size).contains_rect(*r)), "{mode:?} {l}");
+        }
+    }
+}
+
+/// The floating Blackout of full view must not cover the button that leaves it.
+#[test]
+fn full_view_blackout_leaves_exit_reachable() {
+    for size in [WIDE, Vec2::new(640., 460.)] {
+        let (mut d, c) = desk(); d.go_to(Screen::Stage); d.big = true;
+        frame(&mut d, &c, size, 0.1, vec![]); let out = frame(&mut d, &c, size, 0.2, vec![]);
+        let all = texts(&out);
+        let find = |l: &str| all.iter().find(|(s, _)| s == l).unwrap_or_else(|| panic!("missing {l} at {size:?}")).1;
+        assert!(!find("Blackout").intersects(find("Exit full view")), "{size:?}");
+    }
 }

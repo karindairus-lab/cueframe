@@ -192,7 +192,7 @@ pub fn icon(p: &Painter, center: Pos2, size: f32, name: &str, col: Color32) {
     match name {
         "3D Stage" | "Stage" | "Cube" => { path(&[(8., 1.), (14., 4.5), (14., 11.3), (8., 15.), (2., 11.3), (2., 4.5), (8., 1.)]); path(&[(2., 4.5), (8., 8.), (14., 4.5)]); line((8., 8.), (8., 15.)); }
         "Patch" => { for (x, y) in [(2., 2.), (9., 2.), (2., 9.), (9., 9.)] { p.rect_stroke(Rect::from_two_pos(cv(x, y), cv(x + 4.5, y + 4.5)), 1., st, StrokeKind::Middle); } }
-        "Live" | "Show" => for (x, h) in [(3., 5.), (8., 10.), (13., 7.)] { line((x, 2.), (x, 14.)); line((x - 1.8, h), (x + 1.8, h)); p.circle_filled(cv(x, h), 1.8 * size / 16., col); },
+        "Live" | "Program" => for (x, h) in [(3., 5.), (8., 10.), (13., 7.)] { line((x, 2.), (x, 14.)); line((x - 1.8, h), (x + 1.8, h)); p.circle_filled(cv(x, h), 1.8 * size / 16., col); },
         "Scenes" | "Looks" => { for (x, y) in [(2., 3.), (8., 6.)] { p.rect_stroke(Rect::from_min_size(cv(x, y), vec2(6.5, 7.) * (size / 16.)), 1., st, StrokeKind::Middle); } }
         "MIDI" => { p.rect_stroke(Rect::from_two_pos(cv(1., 4.), cv(15., 13.)), 1., st, StrokeKind::Middle); for x in [4.5, 8., 11.5] { line((x, 4.), (x, 11.)); } }
         "Cues" => { path(&[(2., 3.), (13., 3.), (13., 6.), (6., 6.), (6., 10.), (14., 10.)]); line((2., 13.), (9., 13.)); }
@@ -203,32 +203,45 @@ pub fn icon(p: &Painter, center: Pos2, size: f32, name: &str, col: Color32) {
         "Grid" => { for x in [4., 10.] { line((x, 1.), (x, 15.)); line((1., x), (15., x)); } }
         "Save" => { path(&[(2., 2.), (12., 2.), (14., 4.), (14., 14.), (2., 14.), (2., 2.)]); path(&[(5., 2.), (5., 6.), (11., 6.), (11., 2.)]); path(&[(5., 13.), (5., 9.), (11., 9.), (11., 13.)]); }
         "Folder" => { path(&[(1., 4.), (6., 4.), (8., 6.), (15., 6.), (14., 13.), (1., 13.), (1., 4.)]); }
+        "Build" => { line((1., 4.), (15., 4.)); line((1., 9.), (15., 9.)); path(&[(1., 9.), (4.5, 4.), (8., 9.), (11.5, 4.), (15., 9.)]); line((8., 9.), (8., 11.)); path(&[(6., 11.), (10., 11.), (11., 15.), (5., 15.), (6., 11.)]); }
+        "Show" => { p.circle_stroke(center, 6.5 * size / 16., st); p.add(Shape::convex_polygon(vec![cv(6.5, 5.), cv(11.5, 8.), cv(6.5, 11.)], col, Stroke::NONE)); }
+        "Setup" => { p.circle_stroke(center, 2.6 * size / 16., st); for k in 0..8 { let a = k as f32 * std::f32::consts::FRAC_PI_4; let (s, c) = a.sin_cos(); line((8. + 4.6 * c, 8. + 4.6 * s), (8. + 7. * c, 8. + 7. * s)); } p.circle_stroke(center, 4.6 * size / 16., st); }
+        "Remote" => { p.rect_stroke(Rect::from_two_pos(cv(4.5, 1.), cv(11.5, 15.)), 1.5, st, StrokeKind::Middle); p.circle_filled(cv(8., 12.5), 0.9 * size / 16., col); }
         _ => { p.circle_stroke(center, 5. * size / 16., st); }
     }
 }
 
-pub fn brand(ui: &mut Ui) {
-    let (r, _) = ui.allocate_exact_size(vec2(30., 30.), Sense::hover());
-    crate::brand::paint(ui.painter(), r);
-    ui.label(RichText::new("Lumora").size(21.).strong());
-}
+/// The product name in the top bar; the mark itself sits at the top of the rail.
+pub fn wordmark(ui: &mut Ui) { ui.label(RichText::new("Lumora").size(18.).strong()); }
 
-pub fn tab(ui: &mut Ui, name: &str, active: bool, compact: bool) -> Response {
-    let text = ui.painter().layout_no_wrap(name.into(), FontId::proportional(13.5), if active { INK } else { MUTED });
-    let w = if compact { 35. } else { text.size().x + 44. };
-    let (r, res) = ui.allocate_exact_size(vec2(w, 38.), Sense::click());
+/// One entry of the mode rail. `sub` entries are the screens of the open mode, indented
+/// under it. The selected entry carries an ACCENT bar on its left. `compact` draws the icon
+/// alone, with the label as a tooltip.
+pub fn rail_item(ui: &mut Ui, label: &str, icon_name: &str, active: bool, compact: bool, sub: bool) -> Response {
+    let h = match (sub, compact) { (false, false) => 48., (false, true) => 40., (true, false) => 25., (true, true) => 30. };
+    let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), h), Sense::hover());
+    // A fixed id keeps keyboard focus on the entry while the entries around it change.
+    let res = ui.interact(r, Id::new(("rail", label, sub)), Sense::click());
     let p = ui.painter();
-    if res.hovered() || active {
-        p.rect_filled(r, RADIUS, if active { ACCENT_TINT } else { LIFT });
-    }
-    icon(p, pos2(r.left() + if compact { 17. } else { 15. }, r.center().y), 16.5, name, if active { ACCENT } else { MUTED });
-    if !compact {
-        p.galley(pos2(r.left() + 30., r.center().y - text.size().y / 2.), text, INK);
+    let body = if sub { r.with_min_x(r.left() + if compact { 4. } else { 6. }) } else { r };
+    if active || res.hovered() || res.has_focus() {
+        p.rect_filled(body, RADIUS, if active { ACCENT_TINT } else { LIFT });
     }
     if active {
-        p.rect_filled(Rect::from_min_max(pos2(r.left() + 6., r.bottom() - 2.), pos2(r.right() - 6., r.bottom())), RADIUS, ACCENT);
+        p.rect_filled(Rect::from_min_size(body.left_top(), vec2(3., body.height())), RADIUS, ACCENT);
     }
-    res.on_hover_text(name)
+    let (mark, ink) = if active { (ACCENT, INK) } else { (MUTED, MUTED) };
+    match (sub, compact) {
+        (false, false) => {
+            icon(p, pos2(r.center().x, r.top() + 17.), 18., icon_name, mark);
+            p.text(pos2(r.center().x, r.bottom() - 11.), Align2::CENTER_CENTER, label, FontId::proportional(11.5), ink);
+        }
+        (false, true) => icon(p, r.center(), 18., icon_name, mark),
+        (true, false) => { p.text(pos2(body.left() + 10., body.center().y), Align2::LEFT_CENTER, label, FontId::proportional(12.), ink); }
+        (true, true) => icon(p, body.center() + vec2(1.5, 0.), 14., icon_name, mark),
+    }
+    res.widget_info(|| WidgetInfo::selected(WidgetType::SelectableLabel, true, active, label));
+    if compact { res.on_hover_text(label) } else { res }
 }
 
 pub fn pct(ui: &mut Ui, label: &str, val: &mut f32) -> bool {
