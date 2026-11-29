@@ -252,7 +252,7 @@ fn tab_while_editing_bpm_on_show_does_not_freeze_or_fire() {
 pub(super) fn texts(out: &egui::FullOutput) -> Vec<(String, Rect)> {
     fn walk(s: &egui::Shape, clip: Rect, v: &mut Vec<(String, Rect)>) {
         match s {
-            egui::Shape::Text(t) => { let r = Rect::from_min_size(t.pos, t.galley.size()); if clip.intersects(r) { v.push((t.galley.text().to_owned(), r)); } }
+            egui::Shape::Text(t) => { let r = t.galley.rect.translate(t.pos.to_vec2()); if clip.intersects(r) { v.push((t.galley.text().to_owned(), r)); } }
             egui::Shape::Vec(all) => for s in all { walk(s, clip, v) },
             _ => {}
         }
@@ -325,5 +325,28 @@ fn full_view_blackout_leaves_exit_reachable() {
         let all = texts(&out);
         let find = |l: &str| all.iter().find(|(s, _)| s == l).unwrap_or_else(|| panic!("missing {l} at {size:?}")).1;
         assert!(!find("Blackout").intersects(find("Exit full view")), "{size:?}");
+    }
+}
+
+/// Status bar texts never overprint, with output live and a cue loaded, or with a long message.
+#[test]
+fn status_bar_texts_stay_apart_when_tight() {
+    for size in [Vec2::new(640., 460.), Vec2::new(750., 520.)] {
+        for long_message in [false, true] {
+            let (mut d, c) = desk();
+            d.output.dest = "127.0.0.1".into(); d.output.start().unwrap();
+            assert!(!d.show.cues.is_empty()); d.cue = Some(0);
+            if long_message { d.notify("Could not reach the Art-Net node at 192.168.1.50 on universe 3; check the cable and the network settings.", true); }
+            frame(&mut d, &c, size, 0.1, vec![]); let out = frame(&mut d, &c, size, 0.2, vec![]);
+            d.output.stop();
+            let bar: Vec<_> = texts(&out).into_iter().filter(|(s, r)| r.top() > size.y - 27. && !s.trim().is_empty()).collect();
+            assert!(bar.iter().any(|(s, _)| s.contains("40 Hz")), "{size:?} {bar:?}");
+            for (i, (a, ra)) in bar.iter().enumerate() {
+                assert!(Rect::from_min_size(Pos2::ZERO, size).contains_rect(*ra), "{a} outside at {size:?}");
+                for (b, rb) in &bar[i + 1..] {
+                    assert!(!ra.intersects(*rb), "{a:?} {ra:?} overlaps {b:?} {rb:?} at {size:?} long={long_message}");
+                }
+            }
+        }
     }
 }

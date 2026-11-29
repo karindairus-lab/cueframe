@@ -141,42 +141,8 @@ impl Desk {
         if !commands { self.cmd_focus = false; }
         TopBottomPanel::bottom("status").exact_height(27.).frame(Frame::new().fill(PANEL).inner_margin(Margin::symmetric(14, 0))).show(ctx, |ui| {
             ui.horizontal_centered(|ui| {
-                if commands {
-                    ui.label(RichText::new(">").monospace().size(12.).color(ACCENT_HI).strong());
-                    let cmd_w = if width > 1080. { 210. } else { 150. };
-                    let cmd_res = ui.add(
-                        TextEdit::singleline(&mut self.cmd_input)
-                            .desired_width(cmd_w)
-                            .font(FontId::monospace(11.))
-                            .hint_text("fix 1..4 at 80  [/]"),
-                    );
-                    if self.cmd_focus { cmd_res.request_focus(); self.cmd_focus = false; }
-                    if cmd_res.lost_focus() && ctx.input(|i| i.key_pressed(Key::Enter)) {
-                        let raw = self.cmd_input.clone();
-                        match self.run_command_line(&raw) {
-                            Ok(msg) => { self.cmd_input.clear(); self.notify(msg, false); }
-                            Err(err) => self.notify(err, true),
-                        }
-                    }
-                    ui.separator();
-                }
-                if !self.msg.is_empty() && (self.msg_error || self.time - self.status_time < 7.) {
-                    ui.colored_label(if self.msg_error { ALERT } else { INFO }, &self.msg);
-                } else {
-                    let n = self.show.fixtures.len();
-                    let u = self.show.fixtures.iter().map(|f| f.universe).collect::<BTreeSet<_>>().len();
-                    small(ui, format!("{n} fixtures · {u} universes"));
-                    if width > 920. {
-                        ui.separator();
-                        small(ui, format!("{} × {} m stage", self.show.stage.width, self.show.stage.depth));
-                    }
-                    if let Some(i) = self.cue {
-                        if let Some(c) = self.show.cues.get(i) {
-                            ui.separator();
-                            ui.label(RichText::new(format!("Cue {:02} · {}", i + 1, c.name)).size(11.5).color(ACCENT_HI));
-                        }
-                    }
-                }
+                // The right-hand group is laid out first; the left group gets what is left and
+                // truncates its one line of text, so nothing overprints at small widths.
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     ui.label(RichText::new(tc(self.playhead, self.show.fps)).monospace().size(12.).color(if self.tc_run { INFO } else { MUTED }));
                     small(ui, format!("{} fps", self.preview_fps()));
@@ -193,9 +159,47 @@ impl Desk {
                         ui.separator();
                         small(ui, concat!("Lumora by ", env!("CARGO_PKG_AUTHORS")));
                     }
+                    ui.separator();
+                    ui.with_layout(Layout::left_to_right(Align::Center), |ui| self.status_left(ui, ctx, commands, width));
                 });
             });
         });
+    }
+
+    /// Command line (not on Show), then one truncated line: a message, or cue · fixtures · stage.
+    fn status_left(&mut self, ui: &mut Ui, ctx: &Context, commands: bool, width: f32) {
+        if commands {
+            ui.label(RichText::new(">").monospace().size(12.).color(ACCENT_HI).strong());
+            let (cmd_w, hint) = if width > 1080. { (210., "fix 1..4 at 80  [/]") } else if width >= 800. { (150., "fix 1..4 at 80  [/]") } else { (96., "fix 1 at 80 [/]") };
+            let cmd_res = ui.add(TextEdit::singleline(&mut self.cmd_input).desired_width(cmd_w).font(FontId::monospace(11.)).hint_text(hint));
+            if self.cmd_focus { cmd_res.request_focus(); self.cmd_focus = false; }
+            if cmd_res.lost_focus() && ctx.input(|i| i.key_pressed(Key::Enter)) {
+                let raw = self.cmd_input.clone();
+                match self.run_command_line(&raw) {
+                    Ok(msg) => { self.cmd_input.clear(); self.notify(msg, false); }
+                    Err(err) => self.notify(err, true),
+                }
+            }
+            ui.separator();
+        }
+        let mut job = text::LayoutJob::default();
+        let add = |job: &mut text::LayoutJob, s: &str, size: f32, col: Color32| {
+            if !job.text.is_empty() { job.append("  ·  ", 0., TextFormat::simple(FontId::proportional(size), MUTED)); }
+            job.append(s, 0., TextFormat::simple(FontId::proportional(size), col));
+        };
+        if !self.msg.is_empty() && (self.msg_error || self.time - self.status_time < 7.) {
+            add(&mut job, &self.msg, 13., if self.msg_error { ALERT } else { INFO });
+        } else {
+            // The cue comes first: when space runs out, the fixture and stage summary is cut instead.
+            if let Some(c) = self.cue.and_then(|i| self.show.cues.get(i).map(|c| (i, c))) {
+                add(&mut job, &format!("Cue {:02} · {}", c.0 + 1, c.1.name), 11.5, ACCENT_HI);
+            }
+            let n = self.show.fixtures.len();
+            let u = self.show.fixtures.iter().map(|f| f.universe).collect::<BTreeSet<_>>().len();
+            add(&mut job, &format!("{n} fixtures · {u} universes"), 12., MUTED);
+            if width > 920. { add(&mut job, &format!("{} × {} m stage", self.show.stage.width, self.show.stage.depth), 12., MUTED); }
+        }
+        ui.add(Label::new(job).truncate().selectable(false));
     }
 
     /// The working panels of the current screen (interim layout until the mode panels are rebuilt).
