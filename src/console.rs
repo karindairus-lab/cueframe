@@ -1,4 +1,4 @@
-use crate::{desk::*, model::*, output::Protocol, style::*};
+use crate::{desk::*, mode::{Mode, Screen}, model::*, output::Protocol, style::*};
 use eframe::egui::*;
 use std::{collections::BTreeSet, path::{Path, PathBuf}};
 
@@ -16,7 +16,7 @@ impl Desk {
                 }
             }
         });
-        if self.tab == 2 && !self.show.fixtures.is_empty() {
+        if self.screen.mode() == Mode::Program && !self.show.fixtures.is_empty() {
             let cols = (ui.available_width() / 78.).floor().clamp(2., 6.) as usize;
             let width = (ui.available_width() / cols as f32 - 7.).max(32.);
             let mut pick = None;
@@ -68,7 +68,7 @@ impl Desk {
         ui.horizontal_wrapped(|ui| {
             ui.add(TextEdit::singleline(&mut self.filter).hint_text("Find fixture, profile or universe").desired_width(230.));
             small(ui, format!("{} selected", self.sel.len()));
-            if ui.button("Select in 3D").clicked() { self.tab = 0; self.inspector = 0; self.sidebar = true; }
+            if ui.button("Select in 3D").clicked() { self.go_to(Screen::Stage); self.inspector = 0; }
             if !self.sel.is_empty() && ui.button("Locate").on_hover_text("Turn selected fixtures on in white at home pan/tilt").clicked() { self.locate_selected(); }
             if !self.sel.is_empty() && ui.button("Remove selected").clicked() { self.show.remove_fixtures(&self.sel); self.sel.clear(); }
         });
@@ -204,7 +204,7 @@ impl Desk {
         });
     }
 
-    fn looks_panel(&mut self, ui: &mut Ui) {
+    pub(crate) fn looks_panel(&mut self, ui: &mut Ui) {
         card(ui, |ui| {
             cap(ui, "SCENE BANK");
             ui.horizontal_wrapped(|ui| {
@@ -686,7 +686,7 @@ impl Desk {
                 self.edit_lamps(|l| { l.set_fx(12 + mode); l.dim = 1.; });
                 self.notify("Pixel map applied to the selected fixtures.", false);
             }
-            if ui.button("View on stage").clicked() { self.tab = 0; }
+            if ui.button("View on stage").clicked() { self.go_to(Screen::Looks); }
             small(ui, format!("{} fixtures selected", self.sel.len()));
         });
     }
@@ -1023,8 +1023,12 @@ impl Desk {
                     ("Scroll / pinch", "Zoom the camera"),
                     ("Click / Shift-click", "Select one or more fixtures"),
                     ("Space", "Toggle blackout"),
-                    ("Escape", "Release playback"),
+                    ("Escape", "Exit full view, otherwise release playback"),
                     ("1–9, 0, then letters", "Trigger scenes on this page"),
+                    ("Hold Tab", "Freeze the look (Show)"),
+                    ("Hold Shift", "Strobe (Show)"),
+                    ("W / E", "Move / rotate tool (Stage)"),
+                    ("⌘1 / ⌘2 / ⌘3 / ⌘,", "Build / Program / Show / Setup"),
                     ("⌘S / ⌘O", "Save / open show"),
                     ("⌘Z / ⇧⌘Z", "Undo / redo"),
                 ] { ui.horizontal(|ui| { ui.monospace(k); small(ui, v); }); }

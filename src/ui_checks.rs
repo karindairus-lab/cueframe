@@ -1,5 +1,7 @@
 use super::*;
 use crate::{checks::Scratch, desk::{Desk, FileAction}, model::Show};
+use crate::mode::{self, Mode, Screen};
+use egui::{Event, Key, Modifiers, Pos2, Rect, Vec2};
 
 #[test]
 fn old_cueframe_show_opens_and_saves_in_place() {
@@ -113,4 +115,88 @@ fn text_selection_is_visible_and_readable() {
     assert!(seen >= 3., "selection against the field is {seen:.2}:1");
     let read = contrast(style::INK, v.selection.bg_fill);
     assert!(read >= 4.5, "INK on the selection is {read:.2}:1");
+}
+
+pub(super) fn frame(d: &mut Desk, c: &egui::Context, size: Vec2, t: f64, events: Vec<Event>) -> egui::FullOutput {
+    let modifiers = events.iter().find_map(|e| match e { Event::Key { modifiers, pressed: true, .. } => Some(*modifiers), _ => None }).unwrap_or_default();
+    c.run(egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, size)), time: Some(t), events, modifiers, focused: true, ..Default::default() }, |ctx| d.ui(ctx))
+}
+fn key(key: Key, pressed: bool, modifiers: Modifiers) -> Event { Event::Key { key, physical_key: None, pressed, repeat: false, modifiers } }
+fn desk() -> (Desk, egui::Context) { let c = egui::Context::default(); style::setup(&c); (Desk::default(), c) }
+const WIDE: Vec2 = Vec2::new(1240., 790.);
+
+#[test]
+fn old_tab_names_still_open_the_right_screen() {
+    use Screen::*;
+    for (name, screen) in [("3D Stage", Stage), ("stage", Stage), ("Patch", Patch), ("Live", Perform), ("Scenes", Looks), ("Cues", Cues), ("Pixels", Pixels),
+        ("Outputs", Output), ("MIDI", Midi), ("Remote", Remote), ("build", Stage), ("program", Looks), ("show", Perform), ("setup", Output)] {
+        assert_eq!(mode::screen_from_name(name), Some(screen), "{name}");
+    }
+    assert_eq!(mode::screen_from_name("nope"), None);
+}
+
+#[test]
+fn opens_in_program_and_modes_remember_their_screen() {
+    let (mut d, _) = desk();
+    assert_eq!(d.screen, Screen::Looks);
+    d.go_to(Screen::Cues); d.go_mode(Mode::Setup); d.go_mode(Mode::Program);
+    assert_eq!(d.screen, Screen::Cues);
+}
+
+#[test]
+fn switching_screens_keeps_output() {
+    let c = egui::Context::default(); style::setup(&c);
+    let mut show = Show::default(); let ids = show.patch(0, "Wash", 1, 1, 2, false).unwrap();
+    let mut d = Desk::new(show); d.sel = ids.iter().copied().collect();
+    d.edit_lamps(|l| { l.dim = 0.8; l.rgb = [25, 120, 230]; }); d.record();
+    let scene = d.show.scenes[0].id; d.clear_programmer(); d.switch_scene(scene, true, Some(0.));
+    frame(&mut d, &c, WIDE, 1.0, vec![]); let before = d.levels.clone();
+    for (i, s) in Screen::ALL.into_iter().enumerate() {
+        d.go_to(s); frame(&mut d, &c, WIDE, 2.0 + i as f64, vec![]);
+        assert_eq!(d.levels, before, "{s:?}");
+    }
+}
+
+#[test]
+fn opening_a_show_keeps_the_current_mode() {
+    let dir = Scratch::new("keep-mode"); let path = dir.0.join("a.lumora");
+    files::save(&path, &Show::demo()).unwrap();
+    let (mut d, c) = desk(); d.go_to(Screen::Perform);
+    d.do_file(FileAction::Open, path).unwrap(); assert_eq!(d.screen, Screen::Perform);
+    d.go_to(Screen::Patch); d.replace(desk::Replace::Empty, &c, true); assert_eq!(d.screen, Screen::Patch);
+}
+
+#[test]
+fn freeze_key_works_only_in_show_and_ends_on_leaving() {
+    let (mut d, c) = desk();
+    frame(&mut d, &c, WIDE, 0.1, vec![key(Key::Tab, true, Modifiers::NONE)]);
+    assert!(d.freeze.is_none());
+    frame(&mut d, &c, WIDE, 0.2, vec![key(Key::Tab, false, Modifiers::NONE)]);
+    d.go_to(Screen::Perform);
+    frame(&mut d, &c, WIDE, 0.3, vec![key(Key::Tab, true, Modifiers::NONE)]);
+    frame(&mut d, &c, WIDE, 0.4, vec![]);
+    assert!(d.freeze.as_ref().is_some_and(|f| f.0));
+    d.go_to(Screen::Looks); frame(&mut d, &c, WIDE, 0.5, vec![]);
+    assert!(!d.freeze.as_ref().is_some_and(|f| f.0));
+}
+
+#[test]
+fn command_keys_switch_modes_but_not_while_typing() {
+    let (mut d, c) = desk(); let mut t = 0.;
+    for (k, m) in [(Key::Num1, Mode::Build), (Key::Num2, Mode::Program), (Key::Num3, Mode::Show), (Key::Comma, Mode::Setup)] {
+        t += 0.1; frame(&mut d, &c, WIDE, t, vec![key(k, true, Modifiers::COMMAND)]);
+        assert_eq!(d.screen.mode(), m);
+    }
+    d.go_to(Screen::Looks); d.cmd_focus = true;
+    frame(&mut d, &c, WIDE, 1.0, vec![]); frame(&mut d, &c, WIDE, 1.1, vec![]);
+    frame(&mut d, &c, WIDE, 1.2, vec![key(Key::Num1, true, Modifiers::COMMAND)]);
+    assert_eq!(d.screen, Screen::Looks);
+}
+
+#[test]
+fn every_screen_draws_wide_and_narrow() {
+    let (mut d, c) = desk(); let mut t = 0.;
+    for size in [WIDE, Vec2::new(700., 520.)] {
+        for s in Screen::ALL { d.go_to(s); t += 0.1; frame(&mut d, &c, size, t, vec![]); t += 0.1; frame(&mut d, &c, size, t, vec![]); assert_eq!(d.screen, s); }
+    }
 }

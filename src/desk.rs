@@ -1,8 +1,7 @@
-use crate::{files,model::*,output::{self,Frames,Output},render::{self,Camera}};
+use crate::{files,mode::{Mode,Screen},model::*,output::{self,Frames,Output},render::{self,Camera}};
 use eframe::egui::*;
 use std::{collections::{BTreeSet,VecDeque},path::{Path,PathBuf}};
 use std::hash::{DefaultHasher,Hash,Hasher};
-pub const TABS:[&str;8]=["3D Stage","Patch","Live","Cues","Pixels","Outputs","Scenes","MIDI"];
 #[derive(Clone,Copy,PartialEq)]
 pub enum FileAction{Open,Save,Import,Mesh,Image,Patch,Report,View,Music,Artwork,Client}
 impl FileAction{
@@ -53,7 +52,7 @@ pub struct Desk{
     pub fx_quant:BeatQuant,pub fx_beats:f32,pub fx_loop:bool,pub fx_triggers:Vec<FxTrigger>,
     pub library:Option<crate::catalog::Catalog>,pub library_query:String,pub library_modes:Vec<Profile>,pub library_open:bool,pub library_kind:Option<&'static str>,pub library_channels:u32,pub library_pick:Option<usize>,pub library_mode:Option<usize>,
     pub hall_open:bool,pub hall:[f32;3],pub stage_snap:f32,pub transform_drag:Option<(Pos2, Vec<(u32,V,V)>)>,pub cutaway:bool,
-    pub remote:Option<crate::remote::Remote>,pub midi:crate::midi::Input,pub player:crate::music::Player,pub track_job:Option<std::sync::mpsc::Receiver<Result<crate::music::Track,String>>>,pub music_sections:bool,pub every_bars:usize,pub after_save:Option<Replace>,pub floating_inspector:bool,pub flash_saved:Option<(Vec<u32>,Looks)>,pub show:Show,pub path:Option<PathBuf>,pub dirty:bool,pub tab:usize,pub inspector:usize,pub sel:BTreeSet<u32>,pub object:Option<u32>,
+    pub remote:Option<crate::remote::Remote>,pub midi:crate::midi::Input,pub player:crate::music::Player,pub track_job:Option<std::sync::mpsc::Receiver<Result<crate::music::Track,String>>>,pub music_sections:bool,pub every_bars:usize,pub after_save:Option<Replace>,pub floating_inspector:bool,pub flash_saved:Option<(Vec<u32>,Looks)>,pub show:Show,pub path:Option<PathBuf>,pub dirty:bool,pub screen:Screen,pub last_screen:[Screen;4],pub inspector:usize,pub sel:BTreeSet<u32>,pub object:Option<u32>,
     pub camera:Camera,pub grid:bool,pub beams:bool,pub labels:bool,pub tool:usize,pub big:bool,pub scene_page:usize,pub edit_scene:Option<u32>,
     pub stage_frame:Option<render::Frame>,pub tex:Option<TextureHandle>,stage_cache:render::StageCache,drawn_looks:Looks,
     pub gpu:Option<std::sync::Arc<std::sync::Mutex<render::gpu::GpuStage>>>,pub use_gpu:bool,
@@ -81,7 +80,7 @@ impl Desk{
     pub fn new(show:Show)->Self{
         let mut camera=Camera::default();camera.fit_growth(&Stage::default(),&show.stage);
         let sel=show.fixtures.first().map(|f|BTreeSet::from([f.id])).unwrap_or_default();let sid=show.scenes.first().map(|s|s.id).unwrap_or(0);
-        Self{import_notes:vec![],import_report:false,source_path:None,cue_lanes:Default::default(),burst:None,cue_track:0,only_empty:false,new_track:String::new(),scene_starts:Default::default(),draft_steps:vec![],freeze:None,freeze_pad:false,strobe_pad:false,strobe_rate:8.,strobe_mode:0,strobe_white:false,fx_quant:BeatQuant::Beat,fx_beats:1.,fx_loop:false,fx_triggers:vec![],library:None,library_query:String::new(),library_modes:vec![],library_open:false,library_kind:None,library_channels:0,library_pick:None,library_mode:None,hall_open:false,hall:[20.,25.,4.],stage_snap:0.05,transform_drag:None,cutaway:false,remote:None,midi:Default::default(),player:Default::default(),track_job:None,music_sections:true,every_bars:4,after_save:None,floating_inspector:false,flash_saved:None,show,path:None,dirty:false,tab:2,inspector:0,sel,object:None,camera,grid:true,beams:true,labels:false,tool:0,big:false,scene_page:0,edit_scene:None,stage_frame:None,tex:None,gpu:None,use_gpu:true,stage_key:0,last_geometry_key:0,last_static_key:0,last_stage_time:-1.,force_redraw:true,render_ema_ms:8.,drs_level:0,drs_hold:0,stage_cache:Default::default(),drawn_looks:Looks::new(),phases:Default::default(),spinning:false,quality:2,geometry_revision:0,scene_time:0.,beat:0.,time:0.,last_time:-1.,black:false,strobe:false,playing:false,tc_run:false,playhead:0.,cue:None,auto_follow:true,fade_from:Looks::new(),fade_elapsed:0.,fade_len:0.,fade_delay:0.,fade_pos_len:0.,fade_col_len:0.,last_trigger:0.,selected_cue_scene:sid,snap:0,live:Looks::new(),levels:Frames::new(),output:Output::default(),mon_u:1,mon_page:0,parked:Default::default(),park_selected:None,preset_kind:PresetKind::All,preset_name:String::new(),cmd_input:String::new(),cmd_focus:false,artnet_nodes:vec![],artnet_scan:None,usb_ports:vec![],filter:String::new(),patch_profile:0,patch_u:1,patch_a:1,patch_n:1,patch_name:"Wash".into(),floor:false,add_object:0,show_patch:false,show_objects:false,palette_name:"New palette".into(),group_name:"New group".into(),new_page:"New page".into(),new_scene:"New scene".into(),msg:String::new(),msg_error:false,file:None,filename:String::new(),overwrite:false,confirm:None,allow_close:false,undo:VecDeque::new(),redo:vec![],grouped:false,reset_history:false,tap_times:VecDeque::new(),status_time:0.,sidebar:true,help:false,flash_held:None,selected_only:false}
+        Self{import_notes:vec![],import_report:false,source_path:None,cue_lanes:Default::default(),burst:None,cue_track:0,only_empty:false,new_track:String::new(),scene_starts:Default::default(),draft_steps:vec![],freeze:None,freeze_pad:false,strobe_pad:false,strobe_rate:8.,strobe_mode:0,strobe_white:false,fx_quant:BeatQuant::Beat,fx_beats:1.,fx_loop:false,fx_triggers:vec![],library:None,library_query:String::new(),library_modes:vec![],library_open:false,library_kind:None,library_channels:0,library_pick:None,library_mode:None,hall_open:false,hall:[20.,25.,4.],stage_snap:0.05,transform_drag:None,cutaway:false,remote:None,midi:Default::default(),player:Default::default(),track_job:None,music_sections:true,every_bars:4,after_save:None,floating_inspector:false,flash_saved:None,show,path:None,dirty:false,screen:Screen::Looks,last_screen:[Screen::Stage,Screen::Looks,Screen::Perform,Screen::Output],inspector:0,sel,object:None,camera,grid:true,beams:true,labels:false,tool:0,big:false,scene_page:0,edit_scene:None,stage_frame:None,tex:None,gpu:None,use_gpu:true,stage_key:0,last_geometry_key:0,last_static_key:0,last_stage_time:-1.,force_redraw:true,render_ema_ms:8.,drs_level:0,drs_hold:0,stage_cache:Default::default(),drawn_looks:Looks::new(),phases:Default::default(),spinning:false,quality:2,geometry_revision:0,scene_time:0.,beat:0.,time:0.,last_time:-1.,black:false,strobe:false,playing:false,tc_run:false,playhead:0.,cue:None,auto_follow:true,fade_from:Looks::new(),fade_elapsed:0.,fade_len:0.,fade_delay:0.,fade_pos_len:0.,fade_col_len:0.,last_trigger:0.,selected_cue_scene:sid,snap:0,live:Looks::new(),levels:Frames::new(),output:Output::default(),mon_u:1,mon_page:0,parked:Default::default(),park_selected:None,preset_kind:PresetKind::All,preset_name:String::new(),cmd_input:String::new(),cmd_focus:false,artnet_nodes:vec![],artnet_scan:None,usb_ports:vec![],filter:String::new(),patch_profile:0,patch_u:1,patch_a:1,patch_n:1,patch_name:"Wash".into(),floor:false,add_object:0,show_patch:false,show_objects:false,palette_name:"New palette".into(),group_name:"New group".into(),new_page:"New page".into(),new_scene:"New scene".into(),msg:String::new(),msg_error:false,file:None,filename:String::new(),overwrite:false,confirm:None,allow_close:false,undo:VecDeque::new(),redo:vec![],grouped:false,reset_history:false,tap_times:VecDeque::new(),status_time:0.,sidebar:true,help:false,flash_held:None,selected_only:false}
     }
     pub fn init_gpu(&mut self,gl:std::sync::Arc<eframe::glow::Context>){
         if let Ok(stage)=render::gpu::GpuStage::new(gl){
@@ -344,7 +343,7 @@ impl Desk{
             }
         }
         let previous=self.freeze.as_ref().is_some_and(|f|f.0);
-        let held=self.freeze_pad||(self.tab==2&&ctx.input(|i|i.focused&&i.key_down(Key::Tab))&&!ctx.wants_keyboard_input());
+        let held=self.freeze_pad||(self.screen==Screen::Perform&&ctx.input(|i|i.focused&&i.key_down(Key::Tab))&&!ctx.wants_keyboard_input());
         if held!=previous{let last=self.freeze.take().map(|f|f.2).unwrap_or_else(||self.live.clone());self.freeze=Some((held,self.time,last));}
         if let Some((on,start,frozen))=&mut self.freeze{
             let elapsed=self.time-*start;let advance=if *on{1.-crate::playback::smooth(elapsed/0.3)}else{crate::playback::smooth(elapsed/0.5)};
@@ -352,7 +351,7 @@ impl Desk{
             if !*on && elapsed>=0.5{self.freeze=None;}
         }
         if self.burst.is_some_and(|(until,_,_,_)|self.time>=until){self.burst=None;}
-        self.strobe=self.burst.is_some()||self.strobe_pad||self.tab==2&&ctx.input(|i|i.focused&&i.modifiers.shift&&!i.pointer.any_down())&&!ctx.wants_keyboard_input();
+        self.strobe=self.burst.is_some()||self.strobe_pad||self.screen==Screen::Perform&&ctx.input(|i|i.focused&&i.modifiers.shift&&!i.pointer.any_down())&&!ctx.wants_keyboard_input();
         let lit:Vec<_>=self.show.fixtures.iter().filter_map(|f|out.get(&f.id).filter(|p|p.dim>0.).map(|_|f.id)).collect();
         let (_,rate,mode,white)=self.burst.unwrap_or((0.,self.strobe_rate,self.strobe_mode,self.strobe_white));
         if self.strobe {for (i,id) in lit.iter().enumerate(){if let Some(l)=out.get_mut(id){if !crate::playback::strobe_lit(mode,self.time,rate,i,lit.len()){l.dim=0.;}if white{l.rgb=[255;3];}}}}
@@ -614,6 +613,17 @@ impl Desk{
         self.stage_key=k;self.last_geometry_key=geometry_key;self.last_static_key=static_key;self.last_stage_time=self.time;self.force_redraw=false;self.stage_frame=Some(frame);
         Some(elapsed_ms)
     }
+    /// Opens a screen. Leaving a screen drops any held freeze/strobe pad, as releasing the key would.
+    pub fn go_to(&mut self,screen:Screen){
+        self.screen=screen;self.last_screen[screen.mode() as usize]=screen;
+        self.transform_drag=None;self.strobe_pad=false;self.freeze_pad=false;
+        match screen{Screen::Stage=>{self.tool=1;self.inspector=1;self.sidebar=true;}Screen::Looks=>{self.tool=0;self.sidebar=true;}Screen::Perform=>self.tool=0,_=>{}}
+    }
+    /// Opens the screen last used in a mode.
+    pub fn go_mode(&mut self,mode:Mode){self.go_to(self.last_screen[mode as usize]);}
+    /// Editing is off in Show mode. The Show-mode guards that read this come later.
+    #[allow(dead_code)]
+    pub fn editing_allowed(&self)->bool{self.screen.mode()!=Mode::Show}
     pub fn ask_file(&mut self,a:FileAction){self.file=Some(a);self.overwrite=false;self.filename=if a.writing(){let name=self.show.name.replace(['/','\\',':'],"-");self.path.as_deref().or(self.source_path.as_deref()).and_then(Path::parent).unwrap_or_else(||Path::new("")).join(format!("{name}.{}",a.ext())).to_string_lossy().into_owned()}else{String::new()};}
     pub fn save_current(&mut self){if let Some(p)=self.path.clone(){match files::save(&p,&self.show){Ok(())=>{self.dirty=false;self.notify("Show saved.",false)},Err(e)=>self.notify(e,true)}}else{self.ask_file(FileAction::Save)}}
     pub fn replace(&mut self,a:Replace,ctx:&Context,confirmed:bool){
@@ -628,9 +638,9 @@ impl Desk{
     }
     fn reset(&mut self,s:Show,path:Option<PathBuf>){
         self.output.stop();
-        let (gpu,use_gpu)=(self.gpu.take(),self.use_gpu);
+        let (gpu,use_gpu,screen,last)=(self.gpu.take(),self.use_gpu,self.screen,self.last_screen);
         *self=Self::new(s);
-        self.gpu=gpu;self.use_gpu=use_gpu;
+        self.gpu=gpu;self.use_gpu=use_gpu;self.last_screen=last;self.go_to(screen);
         self.path=path;self.reset_history=true;
     }
     pub fn do_file(&mut self,a:FileAction,p:PathBuf)->Result<(),String>{
@@ -646,10 +656,10 @@ impl Desk{
                 obj.surface.artwork=Some(std::sync::Arc::new(art));obj.surface.content=crate::stage_tools::Content::Image;self.notify("Placed artwork on the stage.",false);
             }
             FileAction::Music=>{self.player.stop();self.tc_run=false;let (tx,rx)=std::sync::mpsc::channel();std::thread::spawn(move||{let _=tx.send(crate::music::load(&p));});self.track_job=Some(rx);self.notify("Analysing the reference audio…",false);}
-            FileAction::Open=>{let mut desk=Self::open_document(&p)?;desk.reset_history=true;desk.gpu=self.gpu.take();desk.use_gpu=self.use_gpu;self.output.stop();*self=desk;self.notify(if self.source_path.is_some(){"Imported a new show copy."}else{"Opened show."},false);}
+            FileAction::Open=>{let mut desk=Self::open_document(&p)?;desk.reset_history=true;desk.gpu=self.gpu.take();desk.use_gpu=self.use_gpu;desk.last_screen=self.last_screen;desk.go_to(self.screen);self.output.stop();*self=desk;self.notify(if self.source_path.is_some(){"Imported a new show copy."}else{"Opened show."},false);}
             FileAction::Save=>{files::save(&p,&self.show)?;self.path=Some(p);self.dirty=false;self.reset_history=true;self.notify("Show saved.",false);}
             FileAction::Import=>{let n=files::import_patch(&p,&mut self.show)?;self.notify(n,false);}
-            FileAction::Mesh=>{if self.show.stage.objects.len()>=300{return Err("The scenery limit is 300 objects.".into())}let mut o=files::import_mesh(&p)?;o.id=self.show.id();o.pos.y+=self.show.stage.height;let id=o.id;self.show.stage.objects.push(o);self.select(id,false);self.tab=0;self.notify("Added model to the stage.",false);}
+            FileAction::Mesh=>{if self.show.stage.objects.len()>=300{return Err("The scenery limit is 300 objects.".into())}let mut o=files::import_mesh(&p)?;o.id=self.show.id();o.pos.y+=self.show.stage.height;let id=o.id;self.show.stage.objects.push(o);self.select(id,false);self.go_to(Screen::Stage);self.notify("Added model to the stage.",false);}
             FileAction::Image=>{let img=image::ImageReader::open(&p).map_err(|e|e.to_string())?.with_guessed_format().map_err(|e|e.to_string())?.decode().map_err(|e|e.to_string())?.thumbnail(256,256).to_rgb8();
                 let px=&mut self.show.pixels;px.image_w=img.width() as usize;px.image_h=img.height() as usize;px.image=img.pixels().map(|p|p.0).collect();px.mode=3;self.notify("Image ready in the pixel mapper.",false);}
             FileAction::Patch=>{files::atomic(&p,files::csv(&self.show).as_bytes())?;self.notify("Patch exported.",false);}
@@ -666,28 +676,34 @@ impl Desk{
         if ctx.wants_keyboard_input()||self.file.is_some()||self.confirm.is_some(){return}
         let keys=ctx.input(|i|i.events.clone());
         for e in keys{if let Event::Key{key,pressed,repeat:false,modifiers,..}=e{
-            if modifiers.command{if pressed{match key{Key::S=>if modifiers.shift{self.ask_file(FileAction::Save)}else{self.save_current()},Key::O=>self.replace(Replace::Open,ctx,false),Key::N=>self.replace(Replace::Empty,ctx,false),Key::Z=>self.undo(modifiers.shift),Key::Y=>self.undo(true),_=>{}}}continue}
+            if modifiers.command{if pressed{match key{Key::S=>if modifiers.shift{self.ask_file(FileAction::Save)}else{self.save_current()},Key::O=>self.replace(Replace::Open,ctx,false),Key::N=>self.replace(Replace::Empty,ctx,false),Key::Z=>self.undo(modifiers.shift),Key::Y=>self.undo(true),Key::Num1=>self.go_mode(Mode::Build),Key::Num2=>self.go_mode(Mode::Program),Key::Num3=>self.go_mode(Mode::Show),Key::Comma=>self.go_mode(Mode::Setup),_=>{}}}continue}
             if pressed&&key==Key::Slash&&!modifiers.any(){self.cmd_focus=true;continue}
             if pressed&&key==Key::Escape{if self.big{self.big=false}else{self.release()}continue}
             if key==Key::Space{if pressed{self.black=!self.black}continue}
-            if self.tab==0 && (key==Key::W||key==Key::E) && !modifiers.any(){if pressed{self.tool=if key==Key::W{1}else{3};}continue}
+            if self.screen==Screen::Stage && (key==Key::W||key==Key::E) && !modifiers.any(){if pressed{self.tool=if key==Key::W{1}else{3};}continue}
             if !modifiers.any(){let s=key.name().to_lowercase();if s.len()==1{if let Some(i)=KEYS.find(&s){let sc=self.show.scenes.iter().filter(|s|s.page==self.scene_page).nth(i).cloned();
                 if let Some(sc)=sc{if sc.flash{self.flash(sc.id,pressed);}else if pressed{self.switch_scene(sc.id,false,None)}}}}}
         }}
     }
+    /// In Show, holding Tab is freeze, so egui must not move keyboard focus with it:
+    /// a focused widget would block the freeze key. File and confirm dialogs keep Tab.
+    fn hold_tab_focus(&self,ctx:&Context){
+        if self.screen!=Screen::Perform||self.file.is_some()||self.confirm.is_some()||!ctx.input(|i|i.key_down(Key::Tab)){return}
+        ctx.memory_mut(|m|if let Some(id)=m.focused(){m.surrender_focus(id)});
+    }
     pub fn ui(&mut self,ctx:&Context){
         let changed_input=ctx.input(|i|i.pointer.any_down()||i.events.iter().any(|e|matches!(e,Event::PointerButton{..}|Event::Text(_)|Event::Key{pressed:true,..}|Event::Paste(_)|Event::MouseWheel{..})));
         let before=changed_input.then(||self.show.clone());self.reset_history=false;
-        self.shortcuts(ctx);self.tick(ctx);
+        self.hold_tab_focus(ctx);self.shortcuts(ctx);self.tick(ctx);
         if ctx.input(|i|i.viewport().close_requested()) && self.dirty && !self.allow_close{ctx.send_viewport_cmd(ViewportCommand::CancelClose);self.confirm=Some(Replace::Close);}
-        self.chrome(ctx);self.dialogs(ctx);
+        self.chrome(ctx);self.dialogs(ctx);self.hold_tab_focus(ctx);
         if let Some(old)=before{self.camera.fit_growth(&old.stage,&self.show.stage);if old.stage!=self.show.stage||old.fixtures!=self.show.fixtures||old.profiles!=self.show.profiles{self.geometry_revision=self.geometry_revision.wrapping_add(1);}if old!=self.show{self.force_redraw=true;if !self.reset_history{self.dirty=true;if !self.grouped{if self.undo.len()==32{self.undo.pop_front();}self.undo.push_back(old);self.redo.clear();}self.grouped=ctx.input(|i|i.pointer.any_down());}}}
         if !ctx.input(|i|i.pointer.any_down()){self.grouped=false;}
         let fade_end=self.fade_delay+self.fade_len.max(self.fade_pos_len).max(self.fade_col_len);
-        let moving=self.playing||self.tc_run||self.strobe||!self.fx_triggers.is_empty()||self.fade_elapsed<fade_end||self.live.values().any(|l|l.fx>0||l.tilt_saw.is_some()||l.strobe>0.01)||self.tab==4||self.freeze.is_some()||self.show.on_air.iter().filter_map(|id|self.show.scene(*id)).any(|s|s.chase.steps.len()>1);
-        let preview=matches!(self.tab,0|2) && (self.spinning || self.animated_screen() || self.active_effects() || moving);
+        let moving=self.playing||self.tc_run||self.strobe||!self.fx_triggers.is_empty()||self.fade_elapsed<fade_end||self.live.values().any(|l|l.fx>0||l.tilt_saw.is_some()||l.strobe>0.01)||self.screen==Screen::Pixels||self.freeze.is_some()||self.show.on_air.iter().filter_map(|id|self.show.scene(*id)).any(|s|s.chase.steps.len()>1);
+        let preview=self.screen.has_stage() && (self.spinning || self.animated_screen() || self.active_effects() || moving);
         let io=self.output.enabled() || self.remote.is_some() || self.midi.connected();
-        let interval=if preview {1./f64::from(self.preview_fps())} else if self.tab==2 {0.033} else {0.15};
+        let interval=if preview {1./f64::from(self.preview_fps())} else if matches!(self.screen.mode(),Mode::Program|Mode::Show) {0.033} else {0.15};
         ctx.request_repaint_after(std::time::Duration::from_secs_f64(if io||moving{interval.min(0.025)}else{interval}));
     }
 }

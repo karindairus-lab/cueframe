@@ -190,14 +190,14 @@ pub fn icon(p: &Painter, center: Pos2, size: f32, name: &str, col: Color32) {
     let line = |a: (f32, f32), b: (f32, f32)| { p.line_segment([cv(a.0, a.1), cv(b.0, b.1)], st); };
     let path = |coords: &[(f32, f32)]| { p.add(Shape::line(coords.iter().map(|a| cv(a.0, a.1)).collect(), st)); };
     match name {
-        "3D Stage" | "Cube" => { path(&[(8., 1.), (14., 4.5), (14., 11.3), (8., 15.), (2., 11.3), (2., 4.5), (8., 1.)]); path(&[(2., 4.5), (8., 8.), (14., 4.5)]); line((8., 8.), (8., 15.)); }
+        "3D Stage" | "Stage" | "Cube" => { path(&[(8., 1.), (14., 4.5), (14., 11.3), (8., 15.), (2., 11.3), (2., 4.5), (8., 1.)]); path(&[(2., 4.5), (8., 8.), (14., 4.5)]); line((8., 8.), (8., 15.)); }
         "Patch" => { for (x, y) in [(2., 2.), (9., 2.), (2., 9.), (9., 9.)] { p.rect_stroke(Rect::from_two_pos(cv(x, y), cv(x + 4.5, y + 4.5)), 1., st, StrokeKind::Middle); } }
-        "Live" => for (x, h) in [(3., 5.), (8., 10.), (13., 7.)] { line((x, 2.), (x, 14.)); line((x - 1.8, h), (x + 1.8, h)); p.circle_filled(cv(x, h), 1.8 * size / 16., col); },
-        "Scenes" => { for (x, y) in [(2., 3.), (8., 6.)] { p.rect_stroke(Rect::from_min_size(cv(x, y), vec2(6.5, 7.) * (size / 16.)), 1., st, StrokeKind::Middle); } }
+        "Live" | "Show" => for (x, h) in [(3., 5.), (8., 10.), (13., 7.)] { line((x, 2.), (x, 14.)); line((x - 1.8, h), (x + 1.8, h)); p.circle_filled(cv(x, h), 1.8 * size / 16., col); },
+        "Scenes" | "Looks" => { for (x, y) in [(2., 3.), (8., 6.)] { p.rect_stroke(Rect::from_min_size(cv(x, y), vec2(6.5, 7.) * (size / 16.)), 1., st, StrokeKind::Middle); } }
         "MIDI" => { p.rect_stroke(Rect::from_two_pos(cv(1., 4.), cv(15., 13.)), 1., st, StrokeKind::Middle); for x in [4.5, 8., 11.5] { line((x, 4.), (x, 11.)); } }
         "Cues" => { path(&[(2., 3.), (13., 3.), (13., 6.), (6., 6.), (6., 10.), (14., 10.)]); line((2., 13.), (9., 13.)); }
         "Pixels" => { for i in 0..3 { for j in 0..3 { p.rect_filled(Rect::from_center_size(cv(3. + i as f32 * 5., 3. + j as f32 * 5.), vec2(2.8, 2.8) * (size / 16.)), 0.5, col); } } }
-        "Outputs" => { line((2., 8.), (7., 8.)); path(&[(8., 2.), (8., 5.), (12., 5.)]); path(&[(8., 14.), (8., 11.), (12., 11.)]); line((8., 5.), (8., 11.)); for (x, y) in [(3., 8.), (13., 5.), (13., 11.)] { p.circle_stroke(cv(x, y), 1.8 * size / 16., st); } }
+        "Outputs" | "Output" => { line((2., 8.), (7., 8.)); path(&[(8., 2.), (8., 5.), (12., 5.)]); path(&[(8., 14.), (8., 11.), (12., 11.)]); line((8., 5.), (8., 11.)); for (x, y) in [(3., 8.), (13., 5.), (13., 11.)] { p.circle_stroke(cv(x, y), 1.8 * size / 16., st); } }
         "Fixture" => { path(&[(4., 2.), (11., 2.), (13., 4.), (12., 8.), (7., 11.), (4., 9.), (2., 6.), (4., 2.)]); path(&[(3., 8.), (4., 12.), (9., 13.), (11., 11.)]); line((7., 13.), (7., 15.)); line((4., 15.), (10., 15.)); }
         "Play" => { p.add(Shape::convex_polygon(vec![cv(4., 2.), cv(14., 8.), cv(4., 14.)], col, Stroke::NONE)); }
         "Grid" => { for x in [4., 10.] { line((x, 1.), (x, 15.)); line((1., x), (15., x)); } }

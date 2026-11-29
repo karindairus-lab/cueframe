@@ -207,11 +207,12 @@ fn navigation_and_shortcuts_work_via_the_window(){
         c.run(egui::RawInput{screen_rect:Some(Rect::from_min_size(Pos2::ZERO,Vec2::new(1240.,790.))),time:Some(t),events,focused:true,..Default::default()},|ctx|d.ui(ctx))
     }
     let mut time=0.;let mut screen=run(&mut desk,&ctx,time,vec![]);
-    for index in [3,6,0,1,4,7,5,2]{let name=desk::TABS[index];let at=screen.shapes.iter().find_map(|s|{
+    use crate::mode::Screen;
+    for target in [Screen::Cues,Screen::Looks,Screen::Stage,Screen::Patch,Screen::Pixels,Screen::Midi,Screen::Output,Screen::Remote,Screen::Perform]{let name=target.label();let at=screen.shapes.iter().find_map(|s|{
         if let egui::Shape::Text(t)=&s.shape {if t.galley.text()==name&&t.pos.y<53.{return Some(t.pos+t.galley.size()/2.)}}None
     }).unwrap_or_else(||panic!("Missing navigation for {name}"));time+=0.15;
         run(&mut desk,&ctx,time,vec![Event::PointerMoved(at),Event::PointerButton{pos:at,button:PointerButton::Primary,pressed:true,modifiers:Modifiers::NONE}]);time+=0.15;
-        screen=run(&mut desk,&ctx,time,vec![Event::PointerButton{pos:at,button:PointerButton::Primary,pressed:false,modifiers:Modifiers::NONE}]);assert_eq!(desk.tab,index,"{name}");
+        screen=run(&mut desk,&ctx,time,vec![Event::PointerButton{pos:at,button:PointerButton::Primary,pressed:false,modifiers:Modifiers::NONE}]);assert_eq!(desk.screen,target,"{name}");
     }
     let press=|key|Event::Key{key,physical_key:None,pressed:true,repeat:false,modifiers:Modifiers::NONE};
     run(&mut desk,&ctx,time+0.1,vec![press(Key::Space)]);assert!(desk.black);assert!(desk.live.values().all(|p|p.dim==0.));

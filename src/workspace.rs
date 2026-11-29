@@ -1,4 +1,4 @@
-use crate::{desk::*, model::*, style::*};
+use crate::{desk::*, mode::{Mode, Screen}, model::*, style::*};
 use eframe::egui::*;
 use std::collections::BTreeSet;
 
@@ -57,8 +57,8 @@ impl Desk {
                                 .stroke(Stroke::new(1_f32, if dmx_on { OK_EDGE } else { EDGE }))
                                 .corner_radius(RADIUS)
                                 .min_size(vec2(68., 28.)),
-                        ).on_hover_text("DMX network status · Click to open Outputs").clicked() {
-                            self.tab = 5;
+                        ).on_hover_text("DMX network status · Click to open Output").clicked() {
+                            self.go_to(Screen::Output);
                         }
                         if width >= 1360. {
                             if ui.button("Save").clicked() { self.save_current(); }
@@ -137,7 +137,7 @@ impl Desk {
                 });
             });
         });
-        if self.tab == 2 && !self.big && width > 975. {
+        if self.screen == Screen::Perform && !self.big && width > 975. {
             SidePanel::right("live_master").exact_width((width * 0.095).clamp(118., 142.)).frame(Frame::new().fill(PANEL).inner_margin(Margin::symmetric(9, 10))).show(ctx, |ui| {
                 self.master_panel(ui);
             });
@@ -145,14 +145,16 @@ impl Desk {
             self.freeze_pad = false;
             self.strobe_pad = false;
         }
-        if (self.tab == 0 || self.tab == 2) && !self.big && self.sidebar && width > 760. {
+        let programming = self.screen.mode() == Mode::Program;
+        let inspector = (self.screen == Screen::Stage || programming) && !self.big && self.sidebar && width > 760.;
+        if inspector {
             SidePanel::right("inspector")
                 .resizable(true)
-                .default_width(if self.tab == 2 { (width * 0.23).clamp(260., 420.) } else { 290. })
+                .default_width(if programming { (width * 0.23).clamp(260., 420.) } else { 290. })
                 .width_range(236.0..=460.)
                 .frame(Frame::new().fill(PANEL).inner_margin(Margin::symmetric(12, 10)))
                 .show(ctx, |ui| {
-                    if self.tab == 2 {
+                    if programming {
                         ui.horizontal(|ui| {
                             heading(ui, "Programmer");
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -170,7 +172,7 @@ impl Desk {
                     }
                 });
         }
-        if !self.big && self.tab == 2 {
+        if !self.big && self.screen == Screen::Perform {
             let height = ctx.available_rect().height();
             TopBottomPanel::bottom("scenes_dock")
                 .resizable(true)
@@ -179,28 +181,33 @@ impl Desk {
                 .frame(Frame::new().fill(PANEL).inner_margin(Margin::symmetric(12, 8)))
                 .show(ctx, |ui| self.scene_dock(ui));
         }
-        CentralPanel::default().frame(panel(BG, if self.tab == 0 || self.tab == 2 { 8 } else { 16 })).show(ctx, |ui| {
-            match self.tab {
-                0 | 2 => self.stage_panel(ui),
-                1 => self.patch_panel(ui),
-                3 => self.cues_panel(ui),
-                4 => self.pixels_panel(ui),
-                6 => self.live_panel(ui),
-                7 => { heading(ui, "MIDI"); self.midi_panel(ui); }
-                _ => self.outputs_panel(ui),
+        if !self.big && self.screen == Screen::Looks {
+            // Interim workbench until the Program layout lands: the scene bank, plus the
+            // programmer when the side panel is hidden.
+            let height = ctx.available_rect().height();
+            TopBottomPanel::bottom("looks_workbench")
+                .resizable(true)
+                .default_height((height * 0.42).clamp(220., 360.))
+                .height_range(155.0..=(height * 0.7).max(155.))
+                .frame(Frame::new().fill(PANEL).inner_margin(Margin::symmetric(12, 8)))
+                .show(ctx, |ui| if inspector { ScrollArea::vertical().id_salt("looks_bank").show(ui, |ui| self.looks_panel(ui)); } else { self.live_panel(ui) });
+        }
+        CentralPanel::default().frame(panel(BG, if matches!(self.screen, Screen::Stage | Screen::Looks | Screen::Perform) { 8 } else { 16 })).show(ctx, |ui| {
+            match self.screen {
+                Screen::Stage | Screen::Looks | Screen::Perform => self.stage_panel(ui),
+                Screen::Patch => self.patch_panel(ui),
+                Screen::Cues => self.cues_panel(ui),
+                Screen::Pixels => self.pixels_panel(ui),
+                Screen::Midi => { heading(ui, "MIDI"); self.midi_panel(ui); }
+                // Remote draws the outputs panel until the Setup screens are split.
+                Screen::Output | Screen::Remote => self.outputs_panel(ui),
             }
         });
     }
 
     fn navigation(&mut self, ui: &mut Ui, compact: bool) {
-        for i in [2, 3, 6, 0, 1, 4, 7, 5] {
-            if tab(ui, TABS[i], self.tab == i, compact).clicked() {
-                self.tab = i;
-                self.transform_drag = None;
-                self.strobe_pad = false;
-                self.freeze_pad = false;
-                if i == 0 { self.tool = 1; self.inspector = 1; self.sidebar = true; } else if i == 2 { self.tool = 0; self.sidebar = true; }
-            }
+        for s in Screen::ALL {
+            if tab(ui, s.label(), self.screen == s, compact).clicked() { self.go_to(s); }
         }
     }
 
@@ -261,7 +268,7 @@ impl Desk {
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if primary(ui, "+ Record").on_hover_text("Record the current look").clicked() { self.record(); }
-                if ui.small_button("Edit scenes").clicked() { self.tab = 6; }
+                if ui.small_button("Edit scenes").clicked() { self.go_to(Screen::Looks); }
                 if ui.small_button("Release").clicked() { self.release(); self.force_redraw = true; }
                 if ui.available_width() > 140. { ui.checkbox(&mut self.show.exclusive, "Exclusive"); }
             });
@@ -374,7 +381,7 @@ impl Desk {
                     p.text(r.left_bottom() + vec2(8., -6.), Align2::LEFT_BOTTOM, format!("{fade:.1}s fade"), FontId::proportional(10.), MUTED);
                     res.widget_info(|| WidgetInfo::selected(WidgetType::SelectableLabel, true, active, &name));
                     let res = res.on_hover_text(format!("{name}\nClick to {} · Right-click to edit", if flash { "flash" } else { "toggle" }));
-                    if res.secondary_clicked() { self.edit_scene = Some(id); self.tab = 6; }
+                    if res.secondary_clicked() { self.edit_scene = Some(id); self.go_to(Screen::Looks); }
                     if flash {
                         if res.is_pointer_button_down_on() && self.flash_held != Some(id) { self.flash(id, true); }
                         if self.flash_held == Some(id) && ui.input(|i| i.pointer.any_released()) { self.flash(id, false); }
@@ -395,12 +402,14 @@ impl Desk {
     fn stage_panel(&mut self, ui: &mut Ui) {
         let ctx = ui.ctx().clone();
         let narrow = ui.available_width() < 600.;
-        let live = self.tab == 2;
+        let mode = self.screen.mode();
+        let building = mode != Mode::Program && mode != Mode::Show;
         ui.horizontal_wrapped(|ui| {
             for (i, n) in ["Orbit", "Move", "Aim", "Rotate"].iter().enumerate() {
-                if (!live || i == 0 || i == 2) && pill(ui, n, self.tool == i).clicked() { self.tool = i; }
+                let offered = match mode { Mode::Program => i == 0 || i == 2, Mode::Show => i == 0, _ => true };
+                if offered && pill(ui, n, self.tool == i).clicked() { self.tool = i; }
             }
-            if !live {
+            if building {
                 ComboBox::from_id_salt("stage_snap").width(70.).selected_text(if self.stage_snap == 0. { "Free".into() } else { format!("{} cm", (self.stage_snap * 100.).round()) }).show_ui(ui, |ui| {
                     for step in [0., 0.01, 0.05, 0.10, 0.25, 0.5, 1.] {
                         ui.selectable_value(&mut self.stage_snap, step, if step == 0. { "Free move".into() } else { format!("{} cm", (step * 100.).round()) });
@@ -425,8 +434,9 @@ impl Desk {
             ComboBox::from_id_salt("stage_quality").width(74.).selected_text(quality_names[self.quality]).show_ui(ui, |ui| {
                 for (i, label) in quality_names.iter().enumerate() { ui.selectable_value(&mut self.quality, i, *label); }
             }).response.on_hover_text("3D preview quality");
-            if (narrow || !live) && ui.small_button("Inspector").clicked() {
-                if ctx.screen_rect().width() <= 760. || self.big { self.floating_inspector = true; } else { self.sidebar = !self.sidebar; }
+            if (building || narrow && mode == Mode::Program) && ui.small_button("Inspector").clicked() {
+                // Program keeps the programmer in the workbench when the side panel cannot show.
+                if self.big || ctx.screen_rect().width() <= 760. && building { self.floating_inspector = true; } else { self.sidebar = !self.sidebar; }
             }
             if ui.small_button(if self.big { "Exit full view" } else { "Expand" }).clicked() { self.big = !self.big; }
         });
@@ -768,7 +778,7 @@ impl Desk {
         }
         ui.separator();
         ui.horizontal(|ui| {
-            if ui.button("Fixture list").clicked() { self.tab = 1; }
+            if ui.button("Fixture list").clicked() { self.go_to(Screen::Patch); }
             if ui.button("+ Patch").clicked() { self.patch_dialog(); }
         });
     }

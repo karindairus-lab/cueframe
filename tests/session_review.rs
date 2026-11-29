@@ -126,7 +126,7 @@ fn review_saved_show() {
     println!("Saved a Lumora copy, reopened it and compared the complete show. The imported JSON is byte-identical.");
     d=Desk::open_document(&saved).unwrap();d.sel.clear();
     offscreen::capture(&images.join("live.png"),d,[1920,1018]).unwrap();
-    let mut stage=Desk::open_document(&saved).unwrap();stage.sel.clear();stage.tab=0;stage.tool=1;stage.inspector=1;
+    let mut stage=Desk::open_document(&saved).unwrap();stage.sel.clear();stage.go_to(mode::Screen::Stage);stage.tool=1;stage.inspector=1;
     offscreen::capture(&images.join("stage.png"),stage,[1920,1018]).unwrap();
     let mut d=Desk::open_document(&saved).unwrap();
     let ctx=egui::Context::default();

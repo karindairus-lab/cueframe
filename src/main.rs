@@ -14,6 +14,7 @@ mod optics;
 mod output;
 mod files;
 mod style;
+mod mode;
 mod desk;
 mod workspace;
 mod position_pad;
@@ -53,7 +54,7 @@ fn run(shot:Option<PathBuf>,show:Option<PathBuf>,tab:Option<String>)->Result<(),
     if checked{opts.event_loop_builder=Some(Box::new(|builder|{use winit::platform::macos::EventLoopBuilderExtMacOS;builder.with_activate_ignoring_other_apps(false);}));}
     let mut desk=Desk::default();
     if let Some(path)=show{desk=Desk::open_document(&path)?;}
-    if let Some(name)=tab{match desk::TABS.iter().position(|t|t.eq_ignore_ascii_case(&name)||t.split(' ').last().is_some_and(|w|w.eq_ignore_ascii_case(&name))){Some(i)=>desk.tab=i,None=>return Err(format!("Unknown tab {name}"))}}
+    if let Some(name)=tab{match mode::screen_from_name(&name){Some(screen)=>desk.go_to(screen),None=>return Err(format!("Unknown tab {name}"))}}
     if let Some(name)=SELECT.get(){match desk.show.fixtures.iter().find(|f|f.name.eq_ignore_ascii_case(name)){Some(f)=>{desk.sel=[f.id].into_iter().collect();desk.inspector=0},None=>return Err(format!("No fixture named {name}"))}}
     if let Some(scene_q)=SCENE_ARG.get(){
         let sid=if let Ok(n)=scene_q.parse::<usize>(){desk.show.scenes.get(n.saturating_sub(1)).map(|s|s.id)}
