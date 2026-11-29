@@ -222,7 +222,8 @@ impl Desk {
                 ui.add(TextEdit::singleline(&mut self.group_name).hint_text("Group name").desired_width(w));
                 let prom = if !self.sel.is_empty() { crate::ui_kit::Prominence::Primary } else { crate::ui_kit::Prominence::Secondary };
                 if ui.add_enabled_ui(!self.sel.is_empty(), |ui| crate::ui_kit::button(ui, "Save group", prom)).inner.clicked() {
-                    self.show.groups.push(Group { name: self.group_name.clone(), fixtures: self.sel.iter().copied().collect(), ..Default::default() });
+                    let id = self.show.id();
+                    self.show.groups.push(Group { name: self.group_name.clone(), fixtures: self.sel.iter().copied().collect(), id, ..Default::default() });
                     self.notify("Fixture group saved.", false);
                 }
             });

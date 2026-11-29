@@ -725,3 +725,26 @@ fn blind_cannot_be_toggled_on_show() {
     t += 0.1; frame(&mut d, &c, WIDE, t, vec![key(Key::B, true, Modifiers::COMMAND)]);
     assert!(d.blind, "Cmd+B still works outside Show");
 }
+
+/// M: on Show, Shift+F (focus) does not also strobe; Shift alone still strobes.
+#[test]
+fn shift_f_on_show_does_not_strobe() {
+    let (mut d, c) = desk(); d.go_to(Screen::Perform);
+    let held = |d: &mut Desk, t: f64, shift: bool, events: Vec<Event>| {
+        let _ = c.run(egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, WIDE)), time: Some(t), events, focused: true,
+            modifiers: if shift { Modifiers::SHIFT } else { Modifiers::NONE }, ..Default::default() }, |ctx| d.ui(ctx));
+    };
+    held(&mut d, 0.1, false, vec![]);
+    held(&mut d, 0.2, true, vec![key(Key::F, true, Modifiers::SHIFT)]);
+    assert!(!d.strobe, "Shift+F pressed together must not strobe");
+    held(&mut d, 0.3, true, vec![]);
+    assert!(!d.strobe, "F still down");
+    held(&mut d, 0.4, true, vec![key(Key::F, false, Modifiers::SHIFT)]);
+    held(&mut d, 0.5, true, vec![]);
+    assert!(!d.strobe, "F released, Shift still held from the Shift+F chord");
+    held(&mut d, 0.6, false, vec![]);
+    held(&mut d, 0.7, true, vec![]);
+    assert!(d.strobe, "Shift alone still strobes on Show");
+    held(&mut d, 0.8, false, vec![]);
+    assert!(!d.strobe);
+}

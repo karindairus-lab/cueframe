@@ -606,7 +606,7 @@ fn group_masters_and_speed_master_scale_output_and_roundtrip(){
     let dir=Scratch::new("group-master");
     let mut show=Show::default();
     let g1_ids=show.patch(1,"Front",1,1,2,false).unwrap();
-    show.groups.push(model::Group{name:"Front".into(),fixtures:g1_ids.clone(),level:0.5});
+    show.groups.push(model::Group{name:"Front".into(),fixtures:g1_ids.clone(),level:0.5,..Default::default()});
     files::validate(&show).expect("valid group master");
     let path=dir.0.join("gm.lumora");
     files::save(&path,&show).unwrap();
@@ -642,17 +642,18 @@ fn midi_wing_maps_scene_faders_group_masters_and_beat_fx(){
     d.clear_programmer();
 
     d.show.midi=vec![
-        midi::Mapping{status:0xb0,key:1,target:"Scene level".into(),scene:sid},
-        midi::Mapping{status:0xb0,key:2,target:"Group master".into(),scene:0},
-        midi::Mapping{status:0xb0,key:3,target:"Speed master".into(),scene:0},
-        midi::Mapping{status:0x90,key:36,target:"FX: Flame".into(),scene:0},
-        midi::Mapping{status:0x90,key:37,target:"Blind toggle".into(),scene:0},
+        midi::Mapping{status:0xb0,key:1,target:"Scene level".into(),scene:sid,..Default::default()},
+        midi::Mapping{status:0xb0,key:2,target:"Group master".into(),scene:0,group:d.show.groups[0].id},
+        midi::Mapping{status:0xb0,key:3,target:"Speed master".into(),..Default::default()},
+        midi::Mapping{status:0x90,key:36,target:"FX: Flame".into(),..Default::default()},
+        midi::Mapping{status:0x90,key:37,target:"Blind toggle".into(),..Default::default()},
     ];
 
     d.handle_midi_message(midi::Message::Control(0xb0,1,64),None);
     assert!((d.show.scene(sid).unwrap().level-64./127.).abs()<1e-3);
     d.handle_midi_message(midi::Message::Control(0xb0,2,32),None);
     assert!((d.show.groups[0].level-32./127.).abs()<1e-3);
+    assert!(d.dirty,"MIDI level edits mark the show dirty");
     d.handle_midi_message(midi::Message::Control(0xb0,3,127),None);
     assert!((d.speed_mult-4.0).abs()<1e-3);
 
@@ -958,5 +959,48 @@ fn live_changes_cancel_the_programmer_fade(){
     for (name,act,want) in cases{
         let (mut d,ctx)=start(&d0);act(&mut d);
         for t in [1.2,1.6,2.5]{tick_at(&mut d,&ctx,t);assert_eq!(dimmer(&d,a),want,"{name}: stale programmer fade at {t}");}
+    }
+}
+/// I5: a MIDI "Group master" mapping stays on its group when groups are reordered or others deleted,
+/// does nothing once its group is gone, and old files (which stored the group's index) still load.
+#[test]
+fn midi_group_master_follows_its_group(){
+    let dir=Scratch::new("midi-group");
+    let mut show=Show::default();
+    let ids=show.patch(1,"Wash",1,1,3,false).unwrap();
+    for (i,n) in ["A","B","C"].iter().enumerate(){show.groups.push(model::Group{name:(*n).into(),fixtures:vec![ids[i]],..Default::default()});}
+    // An old file: the mapping's `scene` is the index of group B, and groups have no id.
+    let mut v=serde_json::to_value(&show).unwrap();
+    v["midi"]=json!([{"status":176,"key":2,"target":"Group master","scene":1}]);
+    for g in v["groups"].as_array_mut().unwrap(){g.as_object_mut().unwrap().remove("id");}
+    let path=dir.0.join("old.lumora");fs::write(&path,v.to_string()).unwrap();
+    let mut d=Desk::open_document(&path).unwrap();
+    let level=|d:&Desk,n:&str|d.show.groups.iter().find(|g|g.name==n).map(|g|g.level);
+    let cc=|d:&mut Desk,v:u8|d.handle_midi_message(midi::Message::Control(0xb0,2,v),None);
+    cc(&mut d,64);assert!((level(&d,"B").unwrap()-64./127.).abs()<1e-4,"old index mapping drives B");
+    d.show.groups.swap(0,1);cc(&mut d,32);
+    assert!((level(&d,"B").unwrap()-32./127.).abs()<1e-4,"reordered: still B");assert_eq!(level(&d,"A"),Some(1.));
+    d.show.groups.retain(|g|g.name!="C");cc(&mut d,16);
+    assert!((level(&d,"B").unwrap()-16./127.).abs()<1e-4,"another group deleted: still B");
+    // Save and reopen: still B, after another reorder.
+    let path2=dir.0.join("new.lumora");files::save(&path2,&d.show).unwrap();
+    let mut d=Desk::open_document(&path2).unwrap();d.show.groups.reverse();
+    cc(&mut d,100);assert!((level(&d,"B").unwrap()-100./127.).abs()<1e-4,"reopened: still B");assert_eq!(level(&d,"A"),Some(1.));
+    // Its group deleted: the mapping moves nothing.
+    d.show.groups.retain(|g|g.name!="B");
+    let before:Vec<f32>=d.show.groups.iter().map(|g|g.level).collect();
+    cc(&mut d,5);assert_eq!(d.show.groups.iter().map(|g|g.level).collect::<Vec<_>>(),before,"deleted group: no other group moves");
+}
+/// M: MIDI level edits mark the show dirty.
+#[test]
+fn midi_level_edits_mark_the_show_dirty(){
+    let (d0,a,_,[s1,..])=blind_rig();
+    let mut show=d0.show.clone();show.groups.push(model::Group{name:"G".into(),fixtures:vec![a],..Default::default()});
+    for (target,scene) in [("Grand master",0),("Scene level",s1),("Group master",0),("Selected intensity",0)]{
+        let mut d=Desk::new(show.clone());d.sel=[a].into_iter().collect();
+        let group=d.show.groups[0].id;
+        d.show.midi=vec![serde_json::from_value(json!({"status":176,"key":9,"target":target,"scene":scene,"group":group})).unwrap()];
+        assert!(!d.dirty);d.handle_midi_message(midi::Message::Control(0xb0,9,40),None);
+        assert!(d.dirty,"{target} must mark the show dirty");
     }
 }

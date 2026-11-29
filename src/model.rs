@@ -168,8 +168,11 @@ fn timed()->bool{true}
 pub enum CueAction{#[default] Look,Blackout{all:bool},Strobe{duration:f32,rate:f32,mode:usize,white:bool}}
 fn is_full_level(v:&f32)->bool{(*v-1.).abs()<1e-6}
 #[derive(Clone,Serialize,Deserialize,PartialEq,Debug)]
-pub struct Group{pub name:String,pub fixtures:Vec<u32>,#[serde(default="full_level",skip_serializing_if="is_full_level")]pub level:f32}
-impl Default for Group{fn default()->Self{Self{name:String::new(),fixtures:Vec::new(),level:1.}}}
+pub struct Group{pub name:String,pub fixtures:Vec<u32>,#[serde(default="full_level",skip_serializing_if="is_full_level")]pub level:f32,
+    /// Stable identity for references such as MIDI mappings; 0 until assigned (older files have none).
+    #[serde(default,skip_serializing_if="is_zero")]pub id:u32}
+fn is_zero(v:&u32)->bool{*v==0}
+impl Default for Group{fn default()->Self{Self{name:String::new(),fixtures:Vec::new(),level:1.,id:0}}}
 #[derive(Clone,Serialize,Deserialize,PartialEq,Debug)]
 #[serde(default)]
 pub struct Pixels{pub cols:usize,pub rows:usize,pub mode:usize,pub colors:[[u8;3];2],pub speed:f32,pub scale:f32,pub mirrored:bool,pub image:Vec<[u8;3]>,pub image_w:usize,pub image_h:usize}
@@ -196,6 +199,15 @@ pub struct Show{
 impl Default for Show{fn default()->Self{Self{version:1,name:"Untitled show".into(),music:None,midi:vec![],stage:Stage::default(),profiles:profiles(),fixtures:vec![],scenes:vec![],cues:vec![],on_air:vec![],programmer:Looks::new(),groups:vec![],pages:vec!["Main".into()],palettes:vec![],presets:vec![],pixels:Pixels::default(),bpm:120.,fps:30,master:1.,exclusive:false,next_id:1,tracks:vec!["Main".into()]}}}
 impl Show{
     pub fn id(&mut self)->u32{let n=self.next_id;self.next_id+=1;n}
+    /// Gives every group a unique stable id. Older files have none.
+    pub fn ensure_group_ids(&mut self){
+        let mut seen=BTreeSet::new();
+        for i in 0..self.groups.len(){let id=self.groups[i].id;if id==0||!seen.insert(id){let n=self.id();self.groups[i].id=n;seen.insert(n);}}
+    }
+    /// Older "Group master" mappings stored the group's position; bind them to that group's id once.
+    pub fn migrate_midi_groups(&mut self){
+        for m in &mut self.midi{if m.target=="Group master"&&m.group==0{if let Some(g)=self.groups.get(m.scene as usize){m.group=g.id;}}}
+    }
     pub fn fixture(&self,id:u32)->Option<&Fixture>{self.fixtures.iter().find(|f|f.id==id)}
     /// The single pyro/laser classification used by the lock (DMX, preview and triggers).
     /// A fixture patched with a generic profile still counts when its own name says flame, laser and so on.

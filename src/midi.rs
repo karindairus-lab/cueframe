@@ -2,8 +2,11 @@ use crate::{desk::Desk,style::*};
 use eframe::egui::*;
 use serde::{Deserialize,Serialize};
 use std::{collections::HashMap,sync::{Mutex,OnceLock,mpsc::{self,Receiver,SyncSender}},time::Instant};
-#[derive(Clone,Debug,Serialize,Deserialize,PartialEq)]
-pub struct Mapping{pub status:u8,pub key:u8,pub target:String,pub scene:u32}
+#[derive(Clone,Debug,Default,Serialize,Deserialize,PartialEq)]
+pub struct Mapping{pub status:u8,pub key:u8,pub target:String,pub scene:u32,
+    /// For "Group master": the group's stable id (0 = none). `scene` keeps the group's position for older versions.
+    #[serde(default,skip_serializing_if="is_zero")]pub group:u32}
+fn is_zero(v:&u32)->bool{*v==0}
 struct Data{bytes:[u8;256],length:usize,time:Instant}
 static INPUT:OnceLock<Mutex<Option<SyncSender<Data>>>>=OnceLock::new();
 #[cfg(target_os="macos")]
@@ -49,6 +52,13 @@ const TARGETS:[&str;21]=[
 fn target_needs_scene(t:&str)->bool{matches!(t,"Scene"|"Hold scene"|"Scene level")}
 fn target_needs_group(t:&str)->bool{t=="Group master"}
 impl Desk{
+    /// A mapping for the target chosen in the panel; a group target stores the group's stable id.
+    fn new_mapping(&self,status:u8,key:u8,target:&str)->Mapping{
+        if target_needs_group(target){
+            let index=self.show.groups.iter().position(|g|g.id==self.midi.scene).unwrap_or(0) as u32;
+            Mapping{status,key,target:target.into(),scene:index,group:self.midi.scene}
+        }else{Mapping{status,key,target:target.into(),scene:self.midi.scene,group:0}}
+    }
     pub fn process_midi(&mut self){
         let data:Vec<_>=self.midi.rx.as_ref().map(|rx|rx.try_iter().take(512).collect()).unwrap_or_default();
         for packet in data{for &byte in &packet.bytes[..packet.length]{let Some(event)=self.midi.parser.byte(byte)else{continue};self.handle_midi_message(event,Some(packet.time));}}
@@ -59,17 +69,18 @@ impl Desk{
             Message::Control(status,key,value)=>{
                 if self.midi.learn && value>0{
                     self.show.midi.retain(|m|!(m.status==status&&m.key==key));
-                    self.show.midi.push(Mapping{status,key,target:TARGETS[self.midi.target].into(),scene:self.midi.scene});
+                    let m=self.new_mapping(status,key,TARGETS[self.midi.target]);self.show.midi.push(m);
                     self.midi.learn=false;self.dirty=true;self.midi.info="Mapping saved in this show.".into();return;
                 }
                 let previous=self.midi.old.insert((status,key),value).unwrap_or(0);
                 if let Some(m)=self.show.midi.iter().find(|m|m.status==status&&m.key==key).cloned(){
                     let norm=value as f32/127.;
                     match m.target.as_str(){
-                        "Grand master"=>self.show.master=norm,
-                        "Selected intensity"=>self.edit_lamps(|p|p.dim=norm),
-                        "Scene level"=>{if let Some(sc)=self.show.scenes.iter_mut().find(|s|s.id==m.scene){sc.level=norm;}}
-                        "Group master"=>{if let Some(g)=self.show.groups.get_mut(m.scene as usize){g.level=norm;}}
+                        "Grand master"=>{self.show.master=norm;self.dirty=true;}
+                        "Selected intensity"=>{if !self.sel.is_empty(){self.edit_lamps(|p|p.dim=norm);self.dirty=true;}}
+                        "Scene level"=>{if let Some(sc)=self.show.scenes.iter_mut().find(|s|s.id==m.scene){sc.level=norm;self.dirty=true;}}
+                        // By stable id: reordering or deleting other groups never moves this fader; a deleted group is a no-op.
+                        "Group master"=>{if let Some(g)=self.show.groups.iter_mut().find(|g|m.group!=0&&g.id==m.group){g.level=norm;self.dirty=true;}}
                         "Speed master"=>{self.speed_mult=(0.25+norm*3.75).clamp(0.25,4.0);}
                         "Programmer fade"=>{self.prog_fade=(norm*10.0).clamp(0.,10.);}
                         "Hold scene"=>self.flash(m.scene,value>0),
@@ -155,13 +166,15 @@ impl Desk{
                             }
                         });
                     } else if target_needs_group(target_name) {
-                        if (self.midi.scene as usize) >= self.show.groups.len() {
-                            self.midi.scene = 0;
+                        // The group picker holds a group id, not a position.
+                        if self.show.groups.iter().any(|g| g.id == 0) { self.show.ensure_group_ids(); }
+                        if !self.show.groups.iter().any(|g| g.id == self.midi.scene) {
+                            self.midi.scene = self.show.groups.first().map_or(0, |g| g.id);
                         }
-                        let cur_g = self.show.groups.get(self.midi.scene as usize).map(|g| g.name.as_str()).unwrap_or("No groups");
+                        let cur_g = self.show.groups.iter().find(|g| g.id == self.midi.scene).map(|g| g.name.as_str()).unwrap_or("No groups");
                         ComboBox::from_id_salt("midi_group").width(140.).selected_text(cur_g).show_ui(ui, |ui| {
-                            for (gi, g) in self.show.groups.iter().enumerate() {
-                                ui.selectable_value(&mut self.midi.scene, gi as u32, &g.name);
+                            for g in &self.show.groups {
+                                ui.selectable_value(&mut self.midi.scene, g.id, &g.name);
                             }
                         });
                     }
@@ -187,7 +200,8 @@ impl Desk{
                         let status = (if self.midi.man_note { 0x90 } else { 0xb0 }) | (self.midi.man_ch.saturating_sub(1) & 15);
                         let key = self.midi.man_key;
                         self.show.midi.retain(|m| !(m.status == status && m.key == key));
-                        self.show.midi.push(Mapping { status, key, target: target_name.into(), scene: self.midi.scene });
+                        let m = self.new_mapping(status, key, target_name);
+                        self.show.midi.push(m);
                         self.dirty = true;
                         self.notify(format!("Bound {} to MIDI {}.", target_name, key), false);
                     }
@@ -198,7 +212,7 @@ impl Desk{
                     let detail = if target_needs_scene(&m.target) {
                         self.show.scene(m.scene).map(|s| format!(" ({})", s.name)).unwrap_or_default()
                     } else if target_needs_group(&m.target) {
-                        self.show.groups.get(m.scene as usize).map(|g| format!(" ({})", g.name)).unwrap_or_default()
+                        self.show.groups.iter().find(|g| m.group != 0 && g.id == m.group).map_or_else(|| " (deleted group)".into(), |g| format!(" ({})", g.name))
                     } else {
                         String::new()
                     };

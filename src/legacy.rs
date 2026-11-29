@@ -173,7 +173,7 @@ pub fn import(input:&Value,path:&Path)->Result<(Show,Vec<String>),String>{
         let scene=scenes.get(word(a,"sceneId","")).copied().unwrap_or(0);
         if matches!(target,"Scene"|"Hold scene")&&scene==0{notes.insert("MIDI — reassign the control for a missing scene.".into());continue}
         if row["device"].as_str().is_some_and(|d|!d.is_empty()){notes.insert("MIDI — select the matching input device before using its controls.".into());}
-        s.midi.push(crate::midi::Mapping{status:if word(row,"kind","note")=="cc"{0xb0}else{0x90}|((num(row,"channel",1.) as u8).clamp(1,16)-1),key:(num(row,"number",0.) as u8).min(127),target:target.into(),scene});
+        s.midi.push(crate::midi::Mapping{status:if word(row,"kind","note")=="cc"{0xb0}else{0x90}|((num(row,"channel",1.) as u8).clamp(1,16)-1),key:(num(row,"number",0.) as u8).min(127),target:target.into(),scene,group:0});
     }
     for song in items(&input["setlist"]["songs"]){notes.insert(format!("Set list — set up the song “{}” and its reference track separately.",word(song,"name","Song")));}
     if !items(&input["keyboard"]["mappings"]).is_empty(){notes.insert("Custom keyboard assignments — scenes use this desk’s page shortcuts.".into());}
