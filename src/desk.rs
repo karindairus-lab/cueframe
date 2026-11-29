@@ -61,6 +61,9 @@ pub struct Desk{
     pub freeze:Option<(bool,f32,Looks)>,pub freeze_pad:bool,pub strobe_pad:bool,pub strobe_rate:f32,pub strobe_mode:usize,pub strobe_white:bool,
     pub blind:bool,pub prog_fade:f32,pub speed_mult:f32,pub pyro_locked:bool,pub show_dock_tab:usize,
     prog_fade_from:Looks,prog_fade_elapsed:f32,prog_fade_dur:f32,
+    /// Blind keeps DMX apart from the edited programmer: the programmer that was live when Blind began,
+    /// and DMX-side snapshots for scene fades, programmer fades and freeze. Unused while Blind is off.
+    live_prog:Looks,dmx_fade_from:Looks,dmx_prog_fade_from:Looks,freeze_dmx:Looks,dmx_looks:Looks,flash_live:Option<Looks>,
     pub fx_quant:BeatQuant,pub fx_beats:f32,pub fx_loop:bool,pub fx_triggers:Vec<FxTrigger>,
     pub library:Option<crate::catalog::Catalog>,pub library_query:String,pub library_modes:Vec<Profile>,pub library_open:bool,pub library_kind:Option<&'static str>,pub library_channels:u32,pub library_pick:Option<usize>,pub library_mode:Option<usize>,
     pub hall_open:bool,pub hall:[f32;3],pub led_layout_open:bool,pub led_layout_replace:bool,pub stage_snap:f32,pub transform_drag:Option<(Pos2, Vec<(u32,V,V)>)>,pub cutaway:bool,
@@ -92,7 +95,7 @@ impl Desk{
     pub fn new(show:Show)->Self{
         let mut camera=Camera::default();camera.fit_growth(&Stage::default(),&show.stage);
         let sel=show.fixtures.first().map(|f|BTreeSet::from([f.id])).unwrap_or_default();let sid=show.scenes.first().map(|s|s.id).unwrap_or(0);
-        Self{import_notes:vec![],import_report:false,source_path:None,cue_lanes:Default::default(),burst:None,cue_track:0,only_empty:false,new_track:String::new(),scene_starts:Default::default(),draft_steps:vec![],freeze:None,freeze_pad:false,strobe_pad:false,strobe_rate:8.,strobe_mode:0,strobe_white:false,blind:false,prog_fade:0.,speed_mult:1.,pyro_locked:true,show_dock_tab:0,prog_fade_from:Looks::new(),prog_fade_elapsed:0.,prog_fade_dur:0.,fx_quant:BeatQuant::Beat,fx_beats:1.,fx_loop:false,fx_triggers:vec![],library:None,library_query:String::new(),library_modes:vec![],library_open:false,library_kind:None,library_channels:0,library_pick:None,library_mode:None,hall_open:false,hall:[20.,25.,4.],led_layout_open:false,led_layout_replace:false,stage_snap:0.05,transform_drag:None,cutaway:false,remote:None,midi:Default::default(),player:Default::default(),track_job:None,music_sections:true,every_bars:4,after_save:None,floating_inspector:false,flash_saved:None,show,path:None,dirty:false,screen:Screen::Looks,tab_hold:None,last_screen:[Screen::Stage,Screen::Looks,Screen::Perform,Screen::Output],inspector:0,prog_tab:0,sel,object:None,camera,grid:true,beams:true,labels:false,tool:0,big:false,scene_page:0,edit_scene:None,stage_frame:None,tex:None,gpu:None,use_gpu:true,stage_key:0,last_geometry_key:0,last_static_key:0,last_stage_time:-1.,force_redraw:true,render_ema_ms:8.,drs_level:0,drs_hold:0,stage_cache:Default::default(),drawn_looks:Looks::new(),phases:Default::default(),spinning:false,quality:2,geometry_revision:0,scene_time:0.,beat:0.,time:0.,last_time:-1.,black:false,strobe:false,playing:false,tc_run:false,playhead:0.,cue:None,auto_follow:true,fade_from:Looks::new(),fade_elapsed:0.,fade_len:0.,fade_delay:0.,fade_pos_len:0.,fade_col_len:0.,last_trigger:0.,selected_cue_scene:sid,snap:0,live:Looks::new(),levels:Frames::new(),output:Output::default(),mon_u:1,mon_page:0,parked:Default::default(),park_selected:None,preset_kind:PresetKind::All,preset_name:String::new(),cmd_input:String::new(),cmd_focus:false,artnet_nodes:vec![],artnet_scan:None,usb_ports:vec![],filter:String::new(),patch_profile:0,patch_u:1,patch_a:1,patch_n:1,patch_name:"Wash".into(),floor:false,add_object:0,show_patch:false,show_objects:false,palette_name:"New palette".into(),group_name:"New group".into(),new_page:"New page".into(),new_scene:"New scene".into(),msg:String::new(),msg_error:false,file:None,filename:String::new(),overwrite:false,confirm:None,allow_close:false,undo:VecDeque::new(),redo:vec![],grouped:false,reset_history:false,tap_times:VecDeque::new(),status_time:0.,sidebar:true,help:false,flash_held:None,selected_only:false}
+        Self{import_notes:vec![],import_report:false,source_path:None,cue_lanes:Default::default(),burst:None,cue_track:0,only_empty:false,new_track:String::new(),scene_starts:Default::default(),draft_steps:vec![],freeze:None,freeze_pad:false,strobe_pad:false,strobe_rate:8.,strobe_mode:0,strobe_white:false,blind:false,prog_fade:0.,speed_mult:1.,pyro_locked:true,show_dock_tab:0,prog_fade_from:Looks::new(),prog_fade_elapsed:0.,prog_fade_dur:0.,live_prog:Looks::new(),dmx_fade_from:Looks::new(),dmx_prog_fade_from:Looks::new(),freeze_dmx:Looks::new(),dmx_looks:Looks::new(),flash_live:None,fx_quant:BeatQuant::Beat,fx_beats:1.,fx_loop:false,fx_triggers:vec![],library:None,library_query:String::new(),library_modes:vec![],library_open:false,library_kind:None,library_channels:0,library_pick:None,library_mode:None,hall_open:false,hall:[20.,25.,4.],led_layout_open:false,led_layout_replace:false,stage_snap:0.05,transform_drag:None,cutaway:false,remote:None,midi:Default::default(),player:Default::default(),track_job:None,music_sections:true,every_bars:4,after_save:None,floating_inspector:false,flash_saved:None,show,path:None,dirty:false,screen:Screen::Looks,tab_hold:None,last_screen:[Screen::Stage,Screen::Looks,Screen::Perform,Screen::Output],inspector:0,prog_tab:0,sel,object:None,camera,grid:true,beams:true,labels:false,tool:0,big:false,scene_page:0,edit_scene:None,stage_frame:None,tex:None,gpu:None,use_gpu:true,stage_key:0,last_geometry_key:0,last_static_key:0,last_stage_time:-1.,force_redraw:true,render_ema_ms:8.,drs_level:0,drs_hold:0,stage_cache:Default::default(),drawn_looks:Looks::new(),phases:Default::default(),spinning:false,quality:2,geometry_revision:0,scene_time:0.,beat:0.,time:0.,last_time:-1.,black:false,strobe:false,playing:false,tc_run:false,playhead:0.,cue:None,auto_follow:true,fade_from:Looks::new(),fade_elapsed:0.,fade_len:0.,fade_delay:0.,fade_pos_len:0.,fade_col_len:0.,last_trigger:0.,selected_cue_scene:sid,snap:0,live:Looks::new(),levels:Frames::new(),output:Output::default(),mon_u:1,mon_page:0,parked:Default::default(),park_selected:None,preset_kind:PresetKind::All,preset_name:String::new(),cmd_input:String::new(),cmd_focus:false,artnet_nodes:vec![],artnet_scan:None,usb_ports:vec![],filter:String::new(),patch_profile:0,patch_u:1,patch_a:1,patch_n:1,patch_name:"Wash".into(),floor:false,add_object:0,show_patch:false,show_objects:false,palette_name:"New palette".into(),group_name:"New group".into(),new_page:"New page".into(),new_scene:"New scene".into(),msg:String::new(),msg_error:false,file:None,filename:String::new(),overwrite:false,confirm:None,allow_close:false,undo:VecDeque::new(),redo:vec![],grouped:false,reset_history:false,tap_times:VecDeque::new(),status_time:0.,sidebar:true,help:false,flash_held:None,selected_only:false}
     }
     pub fn init_gpu(&mut self,gl:std::sync::Arc<eframe::glow::Context>){
         if let Ok(stage)=render::gpu::GpuStage::new(gl){
@@ -127,31 +130,58 @@ impl Desk{
     }
     pub fn begin_prog_fade(&mut self){
         if !self.blind && self.prog_fade>0.01 {
-            self.prog_fade_from=self.source_with(true);
+            self.prog_fade_from=self.source();
             self.prog_fade_elapsed=0.;
             self.prog_fade_dur=self.prog_fade;
         }
     }
+    /// Blind cannot change in Show mode: entering, leaving or applying it would alter a live show.
+    fn blind_locked(&mut self)->bool{
+        let show=self.screen.mode()==Mode::Show;
+        if show{self.notify("Blind cannot change in Show mode.",true);}
+        show
+    }
+    /// Entering Blind never changes DMX: the programmer that is live now stays live (snapshot),
+    /// and later edits reach only the preview until Apply or Blind off.
     pub fn set_blind(&mut self,on:bool){
-        if on==self.blind{return}
+        if on==self.blind||self.blind_locked(){return}
         if on{
             self.blind=true;
-            self.prog_fade_dur=0.;
+            self.live_prog=self.show.programmer.clone();
+            self.dmx_fade_from.clone_from(&self.fade_from);
+            self.dmx_prog_fade_from.clone_from(&self.prog_fade_from);
+            self.dmx_looks.clone_from(&self.live);
+            if let Some((_,_,frozen))=&self.freeze{self.freeze_dmx.clone_from(frozen);}
             self.notify("Blind mode active — programmer isolated from live DMX.",false);
         }else{
             self.apply_blind();
         }
         self.force_redraw=true;
     }
+    /// Sends the blind programmer live, crossfading from what DMX shows now when a programmer fade time is set.
     pub fn apply_blind(&mut self){
+        if !self.blind||self.blind_locked(){return}
         if self.prog_fade>0.01{
-            self.prog_fade_from=self.source_with(false);
+            self.prog_fade_from=self.dmx_source();
             self.prog_fade_elapsed=0.;
             self.prog_fade_dur=self.prog_fade;
+        }else{
+            self.prog_fade_from.clone_from(&self.dmx_prog_fade_from);
         }
+        self.fade_from=std::mem::take(&mut self.dmx_fade_from);
+        self.live_prog.clear();
         self.blind=false;
         self.force_redraw=true;
         self.notify("Applied blind programmer to live DMX.",false);
+    }
+    /// A live action that clears the programmer: in Blind it clears the live (DMX) programmer and keeps the blind one.
+    fn clear_live_programmer(&mut self){if self.blind{self.live_prog.clear()}else{self.show.programmer.clear()}}
+    /// Snapshots the current looks as the start of a scene or cue fade, for the preview and, in Blind, for DMX.
+    /// Any running programmer fade is cancelled, so a stale snapshot never fades back in.
+    fn start_live_fade(&mut self){
+        self.fade_from=self.source();
+        if self.blind{self.dmx_fade_from=self.dmx_source();}
+        self.prog_fade_dur=0.;
     }
     pub fn focus_selected(&mut self){
         let mut lo=v(f32::INFINITY,f32::INFINITY,f32::INFINITY);
@@ -303,35 +333,32 @@ impl Desk{
         self.notify(format!("Applied {} to {count} fixtures.",preset.label()),false);
         count
     }
-    pub fn source(&self)->Looks{self.source_with(true)}
-    pub fn source_with(&self,include_programmer:bool)->Looks{
-        let mut p=if include_programmer{
-            self.show.resolved(&self.show.on_air,self.time,self.beat,&self.scene_starts)
-        }else{
-            let mut base:Looks=self.show.fixtures.iter().map(|f|(f.id,f.home)).collect();
-            let no_prog=self.show.resolved_scenes_only(&self.show.on_air,self.time,self.beat,&self.scene_starts);
-            base.extend(no_prog);
-            base
-        };
+    /// What the preview shows (before effects): scenes, the edited programmer and running fades.
+    pub fn source(&self)->Looks{self.compose(&self.show.programmer,&self.fade_from,&self.prog_fade_from)}
+    /// What DMX is built from: the same as source() unless Blind keeps the live programmer apart.
+    pub fn dmx_source(&self)->Looks{if self.blind{self.compose(&self.live_prog,&self.dmx_fade_from,&self.dmx_prog_fade_from)}else{self.source()}}
+    fn compose(&self,programmer:&Looks,fade_from:&Looks,prog_fade_from:&Looks)->Looks{
+        let mut p=self.show.resolved_scenes_only(&self.show.on_air,self.time,self.beat,&self.scene_starts);
+        for (&id,&l) in programmer{p.insert(id,self.show.resolve_presets(id,l));}
         let max_len=self.fade_len.max(self.fade_pos_len).max(self.fade_col_len);
         if max_len>0.||self.fade_delay>0.{
             let dt=self.fade_elapsed-self.fade_delay;
             if dt<max_len{
                 let prog=|len:f32|if len<=0.{if dt>=0.{1.}else{0.}}else{(dt/len).clamp(0.,1.)};
                 let (dim_t,pos_t,col_t)=(prog(self.fade_len),prog(self.fade_pos_len),prog(self.fade_col_len));
-                for (id,l) in &mut p{if let Some(a)=self.fade_from.get(id){*l=a.blend_parts(*l,dim_t,pos_t,col_t);}}
+                for (id,l) in &mut p{if let Some(a)=fade_from.get(id){*l=a.blend_parts(*l,dim_t,pos_t,col_t);}}
             }
         }
-        if include_programmer && self.prog_fade_dur>0. && self.prog_fade_elapsed<self.prog_fade_dur{
+        if self.prog_fade_dur>0. && self.prog_fade_elapsed<self.prog_fade_dur{
             let t=crate::playback::smooth((self.prog_fade_elapsed/self.prog_fade_dur).clamp(0.,1.));
-            for (id,l) in &mut p{if let Some(a)=self.prog_fade_from.get(id){*l=a.blend(*l,t);}}
+            for (id,l) in &mut p{if let Some(a)=prog_fade_from.get(id){*l=a.blend(*l,t);}}
         }
         // Move-In-Black: pre-position dark fixtures toward the next cue when MIB is enabled.
         if let Some(next_cue)=self.cue.and_then(|i|self.show.cues.get(i+1)){
             if next_cue.mib && next_cue.action==CueAction::Look{
                 if let Some(next_sc)=self.show.scene(next_cue.scene){
                     for (id,l) in &mut p{
-                        if l.dim<=0.005 && !(include_programmer && self.show.programmer.contains_key(id)){
+                        if l.dim<=0.005 && !programmer.contains_key(id){
                             if let Some(&raw_next)=next_sc.looks.get(id){
                                 let next_l=self.show.resolve_presets(*id,raw_next);
                                 l.pan=next_l.pan;l.tilt=next_l.tilt;l.gobo=next_l.gobo;l.gobo_rot=next_l.gobo_rot;
@@ -348,21 +375,25 @@ impl Desk{
     }
     pub fn switch_scene(&mut self,id:u32,force:bool,fade:Option<f32>){
         if let Some(held)=self.flash_held{self.flash(held,false);}
-        let Some(sc)=self.show.scene(id)else{return};let dur=fade.unwrap_or(sc.fade);let was=self.show.on_air.contains(&id);let old=self.source();
-        self.show.programmer.clear();if self.show.exclusive||force{self.show.on_air.clear()}else{self.show.on_air.retain(|i|*i!=id)}
+        let Some(sc)=self.show.scene(id)else{return};let dur=fade.unwrap_or(sc.fade);let was=self.show.on_air.contains(&id);
+        self.start_live_fade();self.clear_live_programmer();if self.show.exclusive||force{self.show.on_air.clear()}else{self.show.on_air.retain(|i|*i!=id)}
         if !was||force{self.show.on_air.push(id);self.scene_starts.insert(id,(self.time,self.beat));}
-        self.cue_lanes.retain(|_,sc|self.show.on_air.contains(sc));self.fade_from=old;self.fade_elapsed=0.;self.fade_delay=0.;self.fade_len=dur;self.fade_pos_len=dur;self.fade_col_len=dur;self.scene_time=0.;self.edit_scene=Some(id);
+        self.cue_lanes.retain(|_,sc|self.show.on_air.contains(sc));self.fade_elapsed=0.;self.fade_delay=0.;self.fade_len=dur;self.fade_pos_len=dur;self.fade_col_len=dur;self.scene_time=0.;self.edit_scene=Some(id);
     }
     pub fn flash(&mut self,id:u32,down:bool){
         if down && self.flash_held.is_none() && self.show.scene(id).is_some(){
             if !self.show.on_air.contains(&id){self.scene_starts.insert(id,(self.time,self.beat));}
             let active=std::mem::replace(&mut self.show.on_air,vec![id]);
             self.flash_saved=Some((active,std::mem::take(&mut self.show.programmer)));
+            self.flash_live=self.blind.then(||std::mem::take(&mut self.live_prog));
             self.flash_held=Some(id);self.fade_len=0.;self.fade_delay=0.;self.fade_pos_len=0.;self.fade_col_len=0.;
         }
-        if !down && self.flash_held==Some(id){if let Some((active,prog))=self.flash_saved.take(){self.show.on_air=active;self.show.programmer=prog}self.flash_held=None;self.fade_len=0.;self.fade_delay=0.;self.fade_pos_len=0.;self.fade_col_len=0.;}
+        if !down && self.flash_held==Some(id){if let Some((active,prog))=self.flash_saved.take(){self.show.on_air=active;self.show.programmer=prog}
+            // In Blind the live programmer comes back to DMX; one stashed before Blind began was live then.
+            match self.flash_live.take(){Some(l) if self.blind=>self.live_prog=l,None if self.blind=>self.live_prog=self.show.programmer.clone(),_=>{}}
+            self.flash_held=None;self.fade_len=0.;self.fade_delay=0.;self.fade_pos_len=0.;self.fade_col_len=0.;}
     }
-    pub fn release(&mut self){self.freeze=None;self.strobe_pad=false;self.burst=None;self.fx_triggers.clear();self.cue_lanes.clear();self.show.programmer.clear();self.show.on_air.clear();self.fade_len=0.;self.fade_delay=0.;self.fade_pos_len=0.;self.fade_col_len=0.;self.strobe=false;self.flash_held=None;self.flash_saved=None;self.playing=false;self.tc_run=false;self.cue=None}
+    pub fn release(&mut self){self.freeze=None;self.strobe_pad=false;self.burst=None;self.fx_triggers.clear();self.cue_lanes.clear();self.clear_live_programmer();self.prog_fade_dur=0.;self.flash_live=None;self.show.on_air.clear();self.fade_len=0.;self.fade_delay=0.;self.fade_pos_len=0.;self.fade_col_len=0.;self.strobe=false;self.flash_held=None;self.flash_saved=None;self.playing=false;self.tc_run=false;self.cue=None}
     pub fn trigger_fx(&mut self,kind:FxKind){
         if self.pyro_locked{
             self.notify("Pyro safety lock is active — unlock Pyro Safe to fire effects.",true);
@@ -435,16 +466,20 @@ impl Desk{
         if looks.is_empty(){self.notify("Select or patch fixtures before recording a scene.",true);return}
         let first=self.sel.first().and_then(|i|looks.get(i)).or_else(||looks.values().next()).copied().unwrap_or_default();
         let id=self.show.id();let name=if self.new_scene.trim().is_empty()||self.new_scene=="New scene"{format!("Scene {:02}",self.show.scenes.len()+1)}else{self.new_scene.clone()};
-        self.show.scenes.push(crate::model::Scene{id,name:name.clone(),color:first.rgb,page:self.scene_page,flash:false,fade:0.5,looks,level:1.,chase:Default::default(),merge:Default::default()});self.switch_scene(id,true,Some(0.));self.selected_cue_scene=id;self.notify(format!("Recorded {name}."),false);
+        self.show.scenes.push(crate::model::Scene{id,name:name.clone(),color:first.rgb,page:self.scene_page,flash:false,fade:0.5,looks,level:1.,chase:Default::default(),merge:Default::default()});
+        self.selected_cue_scene=id;
+        // In Blind the new scene is stored but not put live.
+        if self.blind{self.edit_scene=Some(id);self.notify(format!("Recorded {name} in Blind (not live)."),false);return}
+        self.switch_scene(id,true,Some(0.));self.notify(format!("Recorded {name}."),false);
     }
     pub fn fire_cue(&mut self,i:usize){
         let Some(c)=self.show.cues.get(i).cloned()else{return};
         if let Some(held)=self.flash_held{self.flash(held,false);}
         match c.action{
             CueAction::Strobe{duration,rate,mode,white}=>self.burst=Some((self.time+duration,rate,mode,white)),
-            CueAction::Blackout{all:true}=>{self.fade_from=self.source();self.cue_lanes.clear();self.show.on_air.clear();self.show.programmer.clear();self.fade_elapsed=0.;self.fade_delay=c.delay.max(0.);self.fade_len=c.fade.max(0.);self.fade_pos_len=self.fade_len;self.fade_col_len=self.fade_len;},
+            CueAction::Blackout{all:true}=>{self.start_live_fade();self.cue_lanes.clear();self.show.on_air.clear();self.clear_live_programmer();self.fade_elapsed=0.;self.fade_delay=c.delay.max(0.);self.fade_len=c.fade.max(0.);self.fade_pos_len=self.fade_len;self.fade_col_len=self.fade_len;},
             action=>{
-                let was_empty=self.cue_lanes.is_empty();self.fade_from=self.source();self.show.programmer.clear();
+                let was_empty=self.cue_lanes.is_empty();self.start_live_fade();self.clear_live_programmer();
                 if was_empty{self.show.on_air.clear();}
                 if let Some(prev)=self.cue_lanes.remove(&c.track){if !self.cue_lanes.values().any(|id|*id==prev){self.show.on_air.retain(|id|*id!=prev);}}
                 if action==CueAction::Look && self.show.scene(c.scene).is_some(){
@@ -536,16 +571,21 @@ impl Desk{
             true
         });
         let pyro=self.pyro_ids();
-        let mut out=self.source_with(true);
+        let mut out=self.source();
         self.finalize_evaluated(&mut out);
         if self.burst.is_some_and(|(until,_,_,_)|self.time>=until){self.burst=None;}
         self.strobe=self.burst.is_some()||self.strobe_pad||self.screen==Screen::Perform&&ctx.input(|i|i.focused&&i.modifiers.shift&&!i.pointer.any_down())&&!ctx.wants_keyboard_input();
 
         let previous=self.freeze.as_ref().is_some_and(|f|f.0);
         let held=self.freeze_pad||(self.screen==Screen::Perform&&ctx.input(|i|i.focused&&i.key_down(Key::Tab))&&!ctx.wants_keyboard_input());
-        if held!=previous{let last=self.freeze.take().map(|f|f.2).unwrap_or_else(||self.live.clone());self.freeze=Some((held,self.time,last));}
+        if held!=previous{
+            // A new freeze holds what each side shows now: the preview look, and in Blind the DMX look.
+            if self.freeze.is_none(){self.freeze_dmx=if self.blind{self.dmx_looks.clone()}else{self.live.clone()};}
+            let last=self.freeze.take().map(|f|f.2).unwrap_or_else(||self.live.clone());self.freeze=Some((held,self.time,last));
+        }
+        let freeze_advance=self.freeze.as_ref().map(|(on,start,_)|{let elapsed=self.time-*start;if *on{1.-crate::playback::smooth(elapsed/0.3)}else{crate::playback::smooth(elapsed/0.5)}});
         if let Some((on,start,frozen))=&mut self.freeze{
-            let elapsed=self.time-*start;let advance=if *on{1.-crate::playback::smooth(elapsed/0.3)}else{crate::playback::smooth(elapsed/0.5)};
+            let elapsed=self.time-*start;let advance=freeze_advance.unwrap_or(1.);
             for (id,p) in &mut out{if pyro.contains(id){continue}let old=frozen.entry(*id).or_insert(*p);*old=old.blend(*p,advance);*p=*old;}
             if !*on && elapsed>=0.5{self.freeze=None;}
         }
@@ -553,14 +593,18 @@ impl Desk{
         if self.pyro_locked{for id in &pyro{if let Some(l)=out.get_mut(id){l.dim=0.;}}}
 
         let dmx_source=if self.blind{
-            let mut dmx_out=self.source_with(false);
+            let mut dmx_out=self.dmx_source();
             self.finalize_evaluated(&mut dmx_out);
-            if let Some((_,_,frozen))=&self.freeze{
-                for (id,p) in &mut dmx_out{if pyro.contains(id){continue}if let Some(fp)=frozen.get(id){*p=*fp;}}
+            if let Some(advance)=freeze_advance{
+                for (id,p) in &mut dmx_out{if pyro.contains(id){continue}let old=self.freeze_dmx.entry(*id).or_insert(*p);*old=old.blend(*p,advance);*p=*old;}
             }
             self.apply_post_fx(&mut dmx_out);
+            self.dmx_looks.clone_from(&dmx_out);
             Some(dmx_out)
-        }else{None};
+        }else{
+            if let Some((_,_,frozen))=&self.freeze{self.freeze_dmx.clone_from(frozen);}
+            None
+        };
 
         self.spinning=false;
         self.phases.retain(|id,_|out.contains_key(id));

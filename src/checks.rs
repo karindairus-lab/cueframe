@@ -565,12 +565,14 @@ fn multi_fixture_position_preserves_other_axis_and_supports_sym_fan(){
 fn blind_mode_isolates_dmx_and_crossfades_on_apply(){
     let mut show=Show::default();
     let id=show.patch(0,"Wash",1,1,1,false).unwrap()[0];
+    let live=show.patch(0,"Wash",1,12,1,false).unwrap()[0];
     let mut d=Desk::new(show);
     let ctx=egui::Context::default();
     let tick_at=|desk:&mut Desk,t:f64|{let _=ctx.run(egui::RawInput{time:Some(t),..Default::default()},|c|desk.tick(c));};
-    // Scene has dim = 0
+    // A live programmer value on the second fixture; the first is dark.
+    d.sel=[live].into_iter().collect();d.edit_lamps(|l|l.dim=1.0);
     tick_at(&mut d,1.0);
-    assert_eq!(d.levels[&1][5],0);
+    assert_eq!((d.levels[&1][5],d.levels[&1][16]),(0,255));
 
     // Enable Blind and edit programmer to dim = 1.0 -> 3D live preview shows 1.0, DMX stays 0!
     d.set_blind(true);
@@ -579,14 +581,24 @@ fn blind_mode_isolates_dmx_and_crossfades_on_apply(){
     tick_at(&mut d,1.1);
     assert!((d.live[&id].dim-1.0).abs()<1e-4,"3D preview must show blind edits");
     assert_eq!(d.levels[&1][5],0,"DMX output must stay isolated in Blind mode");
+    assert_eq!(d.levels[&1][16],255,"the programmer that was live stays live in Blind");
+    // Freeze in Blind holds the DMX look, not the preview.
+    d.freeze_pad=true;tick_at(&mut d,1.15);tick_at(&mut d,1.5);
+    assert_eq!((d.levels[&1][5],d.levels[&1][16]),(0,255),"freeze in Blind holds DMX");
+    d.freeze_pad=false;tick_at(&mut d,1.55);tick_at(&mut d,1.7);
+    // A blind edit made to the live fixture must not reach DMX either.
+    d.sel=[live].into_iter().collect();d.edit_lamps(|l|l.dim=0.);d.sel=[id].into_iter().collect();
+    tick_at(&mut d,1.8);assert_eq!(d.levels[&1][16],255);
+    d.show.programmer.insert(live,Program{dim:1.,..Default::default()});
 
     // Set 2.0s programmer fade and apply blind -> DMX crossfades smoothly instead of snapping!
     d.prog_fade=2.0;
     d.apply_blind();
-    tick_at(&mut d,2.1); // elapsed = 1.0s of 2.0s => smooth(0.5) = 0.5 -> dimmer ~128
+    tick_at(&mut d,2.8); // elapsed = 1.0s of 2.0s => smooth(0.5) = 0.5 -> dimmer ~128
     assert!(!d.blind);
     assert!((80..=175).contains(&d.levels[&1][5]),"expected mid crossfade dimmer, got {}",d.levels[&1][5]);
-    tick_at(&mut d,3.3);
+    assert_eq!(d.levels[&1][16],255,"the live fixture does not dip during Apply");
+    tick_at(&mut d,4.0);
     assert_eq!(d.levels[&1][5],255);
 }
 #[test]
@@ -854,5 +866,97 @@ fn speed_is_bounded_and_pyro_bursts_always_end(){
         for k in 0..600{let t=61.0+k as f64*0.1;tick_at(&mut d,&ctx,t);
             if d.levels[&1][0]>0{let s=*on_since.get_or_insert(t);longest=f64::max(longest,t-s);}else{on_since=None;}}
         assert!(longest<=4.05,"{label}: loop held the flame {longest:.1}s");
+    }
+}
+/// Two wash PARs (dimmer on byte 0 and byte 6) and three scenes: both at 50%, both at 30%, and A at 80%.
+fn blind_rig()->(Desk,u32,u32,[u32;3]){
+    let mut show=Show::default();
+    let ids=show.patch(1,"Wash",1,1,2,false).unwrap();let (a,b)=(ids[0],ids[1]);
+    let scene=|show:&mut Show,name:&str,looks:Looks|{let id=show.id();show.scenes.push(Scene{id,name:name.into(),fade:0.,level:1.,looks,..Default::default()});id};
+    let at=|d:f32|Program{dim:d,..Default::default()};
+    let s1=scene(&mut show,"Half",Looks::from([(a,at(0.5)),(b,at(0.5))]));
+    let s2=scene(&mut show,"Low",Looks::from([(a,at(0.3)),(b,at(0.3))]));
+    let s3=scene(&mut show,"A high",Looks::from([(a,at(0.8))]));
+    (Desk::new(show),a,b,[s1,s2,s3])
+}
+fn dimmer(d:&Desk,id:u32)->u8{patched_bytes(d,id)[0]}
+/// C7: entering Blind never changes live output. The live programmer stays live; later edits are isolated.
+#[test]
+fn entering_blind_keeps_the_live_programmer_on_dmx(){
+    let (mut d,a,b,_)=blind_rig();let ctx=egui::Context::default();
+    d.sel=[b].into_iter().collect();d.edit_lamps(|p|p.dim=1.);
+    tick_at(&mut d,&ctx,1.0);assert_eq!(dimmer(&d,b),255);
+    d.set_blind(true);
+    tick_at(&mut d,&ctx,1.1);assert_eq!(dimmer(&d,b),255,"entering Blind must not drop the live programmer");
+    d.edit_lamps(|p|p.dim=0.2);d.sel=[a].into_iter().collect();d.edit_lamps(|p|p.dim=0.9);
+    tick_at(&mut d,&ctx,1.2);
+    assert_eq!((dimmer(&d,a),dimmer(&d,b)),(0,255),"blind edits stay off DMX");
+    assert!((d.live[&b].dim-0.2).abs()<1e-4&&(d.live[&a].dim-0.9).abs()<1e-4,"preview shows blind edits");
+    d.apply_blind();tick_at(&mut d,&ctx,1.3);
+    assert_eq!((dimmer(&d,a),dimmer(&d,b)),(230,51),"Apply sends the blind programmer live");
+}
+/// C5: scene, cue, blackout cue and record while Blind neither leak blind values to DMX nor discard them.
+#[test]
+fn scene_and_cue_changes_in_blind_do_not_leak_or_discard_the_programmer(){
+    let (mut d,a,b,[s1,s2,_])=blind_rig();let ctx=egui::Context::default();
+    tick_at(&mut d,&ctx,1.0);
+    d.set_blind(true);d.sel=[a].into_iter().collect();d.edit_lamps(|p|p.dim=1.);
+    let blind=d.show.programmer.clone();
+    // Scene with a 1 s fade: A fades 0 -> 50%, never through the blind 100%.
+    d.switch_scene(s1,false,Some(1.0));
+    let mut peak=0;for k in 1..=15{tick_at(&mut d,&ctx,1.0+k as f64*0.1);peak=peak.max(dimmer(&d,a));}
+    assert!(peak<=128,"scene fade leaked the blind value: peak {peak}");
+    assert_eq!((dimmer(&d,a),dimmer(&d,b)),(128,128));
+    assert_eq!(d.show.programmer,blind,"scene switch keeps the blind programmer");
+    assert!((d.live[&a].dim-1.).abs()<1e-4,"preview still shows the blind edit");
+    // Look cue with a 1 s fade.
+    d.show.cues=vec![Cue{scene:s2,name:"Low".into(),fade:1.,hold:1.,..Default::default()},
+        Cue{name:"Out".into(),fade:1.,hold:1.,action:CueAction::Blackout{all:true},..Default::default()}];
+    d.fire_cue(0);
+    let mut peak=0;for k in 1..=15{tick_at(&mut d,&ctx,2.5+k as f64*0.1);peak=peak.max(dimmer(&d,a));}
+    assert!(peak<=128,"cue fade leaked the blind value: peak {peak}");assert_eq!(dimmer(&d,a),77);
+    assert_eq!(d.show.programmer,blind,"cue keeps the blind programmer");
+    // Blackout cue.
+    d.fire_cue(1);
+    let mut peak=0;for k in 1..=15{tick_at(&mut d,&ctx,4.0+k as f64*0.1);peak=peak.max(dimmer(&d,a));}
+    assert!(peak<=77,"blackout cue leaked the blind value: peak {peak}");assert_eq!(dimmer(&d,a),0);
+    assert_eq!(d.show.programmer,blind,"blackout cue keeps the blind programmer");
+    // Record in Blind stores the scene but does not put it live.
+    d.switch_scene(s1,false,Some(0.));tick_at(&mut d,&ctx,5.6);
+    let (scenes,on_air)=(d.show.scenes.len(),d.show.on_air.clone());
+    d.record();tick_at(&mut d,&ctx,5.7);
+    assert_eq!(d.show.scenes.len(),scenes+1,"recorded");
+    assert_eq!(d.show.on_air,on_air,"record in Blind does not change what is live");
+    assert_eq!(dimmer(&d,a),128,"record in Blind does not change DMX");
+}
+/// C6: freeze while Blind freezes the live (DMX) look, not the preview.
+#[test]
+fn freeze_in_blind_freezes_the_dmx_look(){
+    let (mut d,a,b,[s1,_,s3])=blind_rig();let ctx=egui::Context::default();
+    d.switch_scene(s1,false,Some(0.));tick_at(&mut d,&ctx,1.0);
+    d.set_blind(true);d.sel=[a,b].into_iter().collect();d.edit_lamps(|p|p.dim=1.);
+    tick_at(&mut d,&ctx,1.1);assert_eq!((dimmer(&d,a),dimmer(&d,b)),(128,128));
+    d.freeze_pad=true;
+    for k in 2..=10{tick_at(&mut d,&ctx,1.0+k as f64*0.1);assert_eq!((dimmer(&d,a),dimmer(&d,b)),(128,128),"frozen DMX keeps the live look");}
+    // A live change under freeze stays held on DMX.
+    d.switch_scene(s3,true,Some(0.));
+    for k in 1..=5{tick_at(&mut d,&ctx,2.0+k as f64*0.1);assert_eq!((dimmer(&d,a),dimmer(&d,b)),(128,128));}
+    d.freeze_pad=false;
+    tick_at(&mut d,&ctx,3.0);tick_at(&mut d,&ctx,3.6);
+    assert_eq!((dimmer(&d,a),dimmer(&d,b)),(204,0),"after freeze ends, DMX shows the live scene, not the blind edit");
+}
+/// I7: release, blackout cue, scene switch and cue fire cancel a running programmer fade.
+#[test]
+fn live_changes_cancel_the_programmer_fade(){
+    let (mut d0,a,_,[s1,s2,_])=blind_rig();
+    d0.show.cues=vec![Cue{scene:s2,name:"Low".into(),hold:1.,..Default::default()},Cue{name:"Out".into(),hold:1.,action:CueAction::Blackout{all:true},..Default::default()}];
+    let start=|d0:&Desk|{let mut d=Desk::new(d0.show.clone());let ctx=egui::Context::default();
+        d.sel=[a].into_iter().collect();d.edit_lamps(|p|p.dim=1.);tick_at(&mut d,&ctx,1.0);
+        d.prog_fade=2.;d.clear_programmer();(d,ctx)};
+    let cases:[(&str,&dyn Fn(&mut Desk),u8);4]=[("release",&|d|d.release(),0),("scene",&|d|d.switch_scene(s1,false,Some(0.)),128),
+        ("cue",&|d|d.fire_cue(0),77),("blackout cue",&|d|d.fire_cue(1),0)];
+    for (name,act,want) in cases{
+        let (mut d,ctx)=start(&d0);act(&mut d);
+        for t in [1.2,1.6,2.5]{tick_at(&mut d,&ctx,t);assert_eq!(dimmer(&d,a),want,"{name}: stale programmer fade at {t}");}
     }
 }

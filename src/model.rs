@@ -256,6 +256,7 @@ impl Show{
         Some(id)
     }
     pub fn remove_fixtures(&mut self,ids:&BTreeSet<u32>){self.fixtures.retain(|f|!ids.contains(&f.id));self.programmer.retain(|i,_|!ids.contains(i));for s in &mut self.scenes{s.looks.retain(|i,_|!ids.contains(i));for step in &mut s.chase.steps{step.looks.retain(|id,_|!ids.contains(id));}}for pr in &mut self.presets{pr.looks.retain(|i,_|!ids.contains(i));}for g in &mut self.groups{g.fixtures.retain(|i|!ids.contains(i))}}
+    #[cfg_attr(not(test),allow(dead_code))]
     pub fn resolved(&self,active:&[u32],time:f32,beat:f32,starts:&BTreeMap<u32,(f32,f32)>)->Looks{
         self.resolved_with(active,time,beat,starts,true)
     }

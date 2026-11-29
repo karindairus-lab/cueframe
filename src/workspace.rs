@@ -92,9 +92,6 @@ impl Desk {
                     self.set_pyro_locked(!self.pyro_locked);
                     self.notify(if self.pyro_locked { "Pyro safety lock enabled." } else { "Pyro outputs armed." }, false);
                 }
-                if self.blind && crate::ui_kit::button(ui, "Apply Blind", crate::ui_kit::Prominence::Primary).clicked() {
-                    self.apply_blind();
-                }
                 if !self.show.programmer.is_empty() {
                     if crate::ui_kit::button(ui, "Clear", crate::ui_kit::Prominence::Tonal)
                         .on_hover_text("Clear active programmer values")

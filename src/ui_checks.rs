@@ -701,3 +701,27 @@ fn show_busk_and_group_masters_fit_cleanly() {
     let all = texts(&out);
     assert!(all.iter().any(|(s, _)| s == "Moving wash"), "Group submaster fader missing on Show Groups tab");
 }
+
+/// I3: on Show, Blind cannot be toggled by key, button or MIDI.
+#[test]
+fn blind_cannot_be_toggled_on_show() {
+    let (mut d, c) = desk(); let mut t = 0.;
+    d.show.midi = vec![serde_json::from_value(serde_json::json!({"status":144,"key":37,"target":"Blind toggle","scene":0})).unwrap()];
+    d.go_to(Screen::Perform);
+    for (blind, keys) in [(false, Modifiers::COMMAND), (true, Modifiers::COMMAND), (true, Modifiers { shift: true, ..Modifiers::COMMAND })] {
+        d.blind = blind;
+        t += 0.1; frame(&mut d, &c, WIDE, t, vec![key(Key::B, true, keys)]);
+        t += 0.1; frame(&mut d, &c, WIDE, t, vec![key(Key::B, false, keys)]);
+        assert_eq!(d.blind, blind, "{keys:?} changed Blind on Show");
+        d.handle_midi_message(midi::Message::Control(0x90, 37, 127), None);
+        d.handle_midi_message(midi::Message::Control(0x90, 37, 0), None);
+        assert_eq!(d.blind, blind, "MIDI changed Blind on Show");
+        d.set_blind(!blind); assert_eq!(d.blind, blind);
+        d.apply_blind(); assert_eq!(d.blind, blind);
+        t += 0.1; let out = frame(&mut d, &c, WIDE, t, vec![]);
+        assert!(!texts(&out).iter().any(|(s, _)| s == "Apply Blind" || s == "Apply"), "Show offers Apply Blind");
+    }
+    d.blind = false; d.go_to(Screen::Looks);
+    t += 0.1; frame(&mut d, &c, WIDE, t, vec![key(Key::B, true, Modifiers::COMMAND)]);
+    assert!(d.blind, "Cmd+B still works outside Show");
+}
