@@ -465,6 +465,7 @@ fn beat_synced_fx_triggers_arm_and_fire_on_exact_beat(){
     let cid=show.patch(pf_co2,"CO2",1,2,1,false).unwrap()[0];
     let mut d=Desk::new(show);
     let ctx=egui::Context::default();
+    d.set_pyro_locked(false); // the lock is on by default
 
     // Beat-quantized trigger arms at beat 1.3 and waits until beat 2.0
     d.fx_quant=desk::BeatQuant::Beat;
@@ -614,32 +615,6 @@ fn group_masters_and_speed_master_scale_output_and_roundtrip(){
     assert!((d.beat-b0-2.0).abs()<0.05,"2x speed_mult at 120 BPM over 0.5s must advance 2 beats");
 }
 #[test]
-fn pyro_lock_protects_dmx_and_blocks_pyro_triggers(){
-    let mut show=Show::default();
-    let flame=optics::templates().into_iter().map(|x|x.1).find(|p|p.name.starts_with("DMX flame machine (1")).unwrap();
-    let laser=optics::templates().into_iter().map(|x|x.1).find(|p|p.name.starts_with("RGB animation laser")).unwrap();
-    show.profiles.push(flame);let pf_f=show.profiles.len()-1;
-    show.profiles.push(laser);let pf_l=show.profiles.len()-1;
-    let fid=show.patch(pf_f,"Flame",1,1,1,false).unwrap()[0];
-    let lid=show.patch(pf_l,"Laser",1,10,1,false).unwrap()[0];
-    let mut d=Desk::new(show);
-    let ctx=egui::Context::default();
-
-    d.pyro_locked=true;
-    d.fx_quant=desk::BeatQuant::Now;
-    d.beat=1.0;
-    d.trigger_fx(desk::FxKind::Flame);
-    assert!(d.fx_triggers.is_empty(),"Pyro Safe must block Flame trigger");
-
-    // Even if flame dimmer is pushed in programmer, Pyro Safe zeroes pyro DMX!
-    d.show.programmer.insert(fid,Program{dim:1.0,..Default::default()});
-    d.trigger_fx(desk::FxKind::Laser);
-    d.beat=1.2;
-    let _=ctx.run(egui::RawInput{time:Some(1.0),..Default::default()},|c|d.tick(c));
-    assert_eq!(d.levels[&1][0],0,"Pyro Safe must keep flame DMX channel at 0");
-    assert!(d.live[&lid].dim>0.5,"Laser must still fire when Pyro Safe is locked");
-}
-#[test]
 fn midi_wing_maps_scene_faders_group_masters_and_beat_fx(){
     let mut show=Show::default();
     let ids=show.patch(1,"Wash",1,1,2,false).unwrap();
@@ -669,10 +644,22 @@ fn midi_wing_maps_scene_faders_group_masters_and_beat_fx(){
     d.handle_midi_message(midi::Message::Control(0xb0,3,127),None);
     assert!((d.speed_mult-4.0).abs()<1e-3);
 
+    // The flame pad respects the pyro lock, which is on by default.
+    let ctx=egui::Context::default();
     d.fx_quant=desk::BeatQuant::Now;
+    assert!(d.pyro_locked);
+    d.handle_midi_message(midi::Message::Control(0x90,36,127),None);
+    assert!(d.fx_triggers.is_empty(),"locked: MIDI flame pad must not arm");
+    d.show.programmer.insert(fid,Program{dim:1.,..Default::default()});
+    tick_at(&mut d,&ctx,1.0);
+    assert_eq!(d.levels[&1][19],0,"locked: flame DMX stays zero");
+    d.show.programmer.remove(&fid);
+    d.handle_midi_message(midi::Message::Control(0x90,36,0),None);
+    d.set_pyro_locked(false);
     d.handle_midi_message(midi::Message::Control(0x90,36,127),None);
     assert_eq!(d.fx_triggers.len(),1);
-    let _=fid;
+    tick_at(&mut d,&ctx,1.05);
+    assert!(d.levels[&1][19]>0,"unlocked: the flame fires");
     d.handle_midi_message(midi::Message::Control(0x90,37,127),None);
     assert!(d.blind);
 }
@@ -710,4 +697,162 @@ fn dmx_output_is_byte_identical_when_safety_features_are_unused(){
     tick_at(&mut d,&ctx,7.0);got.push(frames_digest(&d.levels));
     let want:[u64;8]=[13888317860614892911,17316239104147036548,8506136718903855705,16092619403464701348,5350860778191223280,11704542168416627815,10569710671177691925,12332102942746078427];
     assert_eq!(got,want);
+}
+fn template(prefix:&str)->model::Profile{optics::templates().into_iter().map(|x|x.1).find(|p|p.name.starts_with(prefix)).unwrap_or_else(||panic!("{prefix}"))}
+/// Every byte of a fixture's patched range.
+fn patched_bytes(d:&Desk,id:u32)->Vec<u8>{
+    let f=d.show.fixture(id).unwrap();let n=d.show.profiles[f.profile].channels.len();
+    let a=f.address as usize-1;d.levels[&f.universe][a..(a+n).min(512)].to_vec()
+}
+/// C1/C2/C3: the lock is the last step before frames leave. Freeze, parked channels,
+/// per-fixture overrides and the programmer cannot fire a flame or a laser; nor does the preview.
+#[test]
+fn pyro_lock_is_the_last_step_before_dmx_leaves(){
+    let mut show=Show::default();
+    show.profiles.push(template("DMX flame machine with safety"));let pf=show.profiles.len()-1;
+    show.profiles.push(template("RGB animation laser"));let pl=show.profiles.len()-1;
+    let fid=show.patch(pf,"Flame",1,1,1,false).unwrap()[0];
+    let lid=show.patch(pl,"Laser",1,10,1,false).unwrap()[0];
+    let mut d=Desk::new(show);let ctx=egui::Context::default();
+    d.pyro_locked=false;
+    d.show.programmer.insert(fid,Program{dim:1.,..Default::default()});
+    d.show.programmer.insert(lid,Program{dim:1.,..Default::default()});
+    tick_at(&mut d,&ctx,1.0);
+    assert!(patched_bytes(&d,fid).iter().any(|b|*b>0),"unlocked flame fires (sanity)");
+    // Freeze the firing look, then lock: the frozen copy must not refire the flame (C1).
+    d.freeze_pad=true;tick_at(&mut d,&ctx,1.1);
+    d.pyro_locked=true;
+    for t in [1.2,1.5,2.0]{
+        tick_at(&mut d,&ctx,t);
+        assert!(patched_bytes(&d,fid).iter().all(|b|*b==0),"frozen flame must be zero at {t}: {:?}",patched_bytes(&d,fid));
+        assert!(patched_bytes(&d,lid).iter().all(|b|*b==0),"laser must be zero while locked (C3): {:?}",patched_bytes(&d,lid));
+        assert_eq!(d.live[&fid].dim,0.,"preview must not show the locked flame");
+        assert_eq!(d.live[&lid].dim,0.,"preview must not show the locked laser");
+    }
+    d.freeze_pad=false;
+    // Parked channels and fixture overrides (C2).
+    d.parked.insert((1,1),255);d.parked.insert((1,9),255);
+    d.show.fixtures.iter_mut().find(|f|f.id==lid).unwrap().channels.insert(0,220);
+    tick_at(&mut d,&ctx,3.0);
+    assert!(patched_bytes(&d,fid).iter().all(|b|*b==0),"parked flame channel must be zero");
+    assert!(patched_bytes(&d,lid).iter().all(|b|*b==0),"overridden laser channel must be zero");
+    // Laser trigger is refused while locked (C3).
+    d.fx_quant=desk::BeatQuant::Now;d.trigger_fx(desk::FxKind::Laser);
+    assert!(d.fx_triggers.is_empty(),"locked: the laser trigger is refused");
+    // Blind cannot fire it either.
+    d.set_blind(true);d.edit_lamps(|p|p.dim=1.);d.apply_blind();
+    tick_at(&mut d,&ctx,4.0);
+    assert!(patched_bytes(&d,fid).iter().all(|b|*b==0));
+}
+/// I4: one classifier, fed by every route a profile can arrive by.
+#[test]
+fn pyro_lock_catches_every_profile_route(){
+    let dir=Scratch::new("pyro-routes");
+    let mut show=Show::default();
+    let add=|show:&mut Show,p:model::Profile,name:&str|->u32{show.profiles.push(p);let at=show.fixtures.iter().map(|f|f.address as usize+show.profiles[f.profile].channels.len()).max().unwrap_or(1) as u16;show.patch(show.profiles.len()-1,name,1,at,1,false).unwrap()[0]};
+    let mut ids=vec![];
+    // Builtin template, by kind.
+    ids.push(("template CO2",add(&mut show,template("CO2 jet"),"Jet A")));
+    // Bundled library, visual=laser.
+    let lib=catalog::Catalog::installed().unwrap();
+    let pick=|q:&str|{let i=lib.search(q,None,None)[0];lib.modes(i).unwrap().remove(0)};
+    let laser=pick("boom box fx2");assert_eq!(laser.kind,"Laser");
+    ids.push(("library laser",add(&mut show,laser,"Unit 1")));
+    // Bundled library, visual=auto: only the name says it is a flame.
+    let flame=pick("magicfx stage flame");assert!(!flame.is_effect(),"library flame arrives as {}",flame.kind);
+    ids.push(("library flame",add(&mut show,flame,"Unit 2")));
+    let spark=pick("showven sparkular");
+    ids.push(("library sparkular",add(&mut show,spark,"Unit 3")));
+    // A generic dimmer profile patched as a flame by its fixture name.
+    let generic=show.profiles[3].clone();
+    ids.push(("named fixture",add(&mut show,generic,"Flame SL")));
+    // CSV import keeps the Kind column verbatim (any case).
+    let csv=dir.0.join("patch.csv");
+    fs::write(&csv,"Name,Profile,Kind,Universe,Address,X,Y,Z,RotationX,RotationY,RotationZ,Channels\nDownstage,Burner 2ch,flame machine,2,1,0,0,0,0,0,0,dimmer other\n").unwrap();
+    files::import_patch(&csv,&mut show).unwrap();
+    ids.push(("csv kind",show.fixtures.last().unwrap().id));
+    // QXF (interchange.py) never emits an effect kind; the model name carries it.
+    let qxf=dir.0.join("x.qxf");
+    fs::write(&qxf,r#"<?xml version="1.0"?><FixtureDefinition xmlns="http://www.qlcplus.org/FixtureDefinition"><Manufacturer>Acme</Manufacturer><Model>Pyro Flame Jet</Model><Channel Name="Fire"><Group Byte="0">Intensity</Group></Channel><Mode Name="1ch"><Channel Number="0">Fire</Channel></Mode></FixtureDefinition>"#).unwrap();
+    files::import_patch(&qxf,&mut show).unwrap();
+    let q=show.profiles.iter().position(|p|p.name.contains("Pyro Flame Jet")).expect("qxf profile");
+    assert!(!show.profiles[q].is_effect());
+    ids.push(("qxf name",show.patch(q,"Unit 4",3,1,1,false).unwrap()[0]));
+    // Saved and reopened as .lumora.
+    let path=dir.0.join("routes.lumora");files::save(&path,&show).unwrap();
+    let mut d=Desk::open_document(&path).unwrap();let ctx=egui::Context::default();
+    d.pyro_locked=true;
+    for (_,id) in &ids{d.show.programmer.insert(*id,Program{dim:1.,..Default::default()});d.show.fixtures.iter_mut().find(|f|f.id==*id).unwrap().channels.insert(0,255);}
+    tick_at(&mut d,&ctx,1.0);
+    for (route,id) in &ids{
+        assert!(patched_bytes(&d,*id).iter().all(|b|*b==0),"{route}: {:?}",patched_bytes(&d,*id));
+        assert_eq!(d.live[id].dim,0.,"{route}: preview");
+    }
+    // An ordinary light stays untouched by the lock.
+    let wash=d.show.patch(1,"Wash",4,1,1,false).unwrap()[0];
+    d.show.programmer.insert(wash,Program{dim:1.,rgb:[255,0,0],..Default::default()});
+    tick_at(&mut d,&ctx,1.1);
+    assert_eq!(patched_bytes(&d,wash)[0..2],[255,255]);
+}
+/// I1: the lock is on after startup, open, new and demo, and after any show replacement.
+#[test]
+fn pyro_lock_is_on_after_startup_open_new_and_demo(){
+    let dir=Scratch::new("pyro-default");let ctx=egui::Context::default();
+    assert!(Desk::default().pyro_locked,"startup");
+    assert!(Desk::new(Show::concert()).pyro_locked);
+    let path=dir.0.join("a.lumora");files::save(&path,&Show::concert()).unwrap();
+    assert!(Desk::open_document(&path).unwrap().pyro_locked,"open");
+    let mut d=Desk::default();
+    for (i,a) in [desk::Replace::Empty,desk::Replace::Demo,desk::Replace::Concert].into_iter().enumerate(){
+        d.run_command_line("pyro unlock").unwrap();assert!(!d.pyro_locked);
+        d.replace(a,&ctx,true);assert!(d.pyro_locked,"replace {i}");
+    }
+    d.run_command_line("pyro unlock").unwrap();
+    d.do_file(desk::FileAction::Open,path).unwrap();assert!(d.pyro_locked,"File > Open");
+}
+/// I2: engaging the lock removes running triggers; unlocking never resumes an old loop.
+#[test]
+fn engaging_pyro_lock_drops_running_triggers(){
+    let mut show=Show::default();show.profiles.push(template("DMX flame machine (1"));
+    let fid=show.patch(show.profiles.len()-1,"Flame",1,1,1,false).unwrap()[0];
+    let mut d=Desk::new(show);let ctx=egui::Context::default();
+    d.run_command_line("pyro unlock").unwrap();
+    d.fx_quant=desk::BeatQuant::Now;d.fx_loop=true;d.trigger_fx(desk::FxKind::Flame);d.trigger_fx(desk::FxKind::Laser);
+    assert_eq!(d.fx_triggers.len(),2);
+    d.run_command_line("pyro lock").unwrap();
+    assert!(d.fx_triggers.is_empty(),"lock clears triggers");
+    d.run_command_line("pyro unlock").unwrap();
+    for t in [1.,2.,3.,4.]{tick_at(&mut d,&ctx,t);assert!(d.fx_triggers.is_empty());assert_eq!(d.levels[&1][0],0,"no old loop at {t}");}
+    let _=fid;
+}
+/// C4/I6: speed rejects non-finite values and floors at 0.25; a burst always ends in seconds.
+#[test]
+fn speed_is_bounded_and_pyro_bursts_always_end(){
+    let mut d=Desk::default();
+    d.run_command_line("speed 2").unwrap();
+    for bad in ["speed nan","speed inf","speed -inf","speed NaN"]{assert!(d.run_command_line(bad).is_err(),"{bad}");assert_eq!(d.speed_mult,2.,"{bad} keeps speed");}
+    d.run_command_line("speed 0").unwrap();assert_eq!(d.speed_mult,0.25);
+    d.run_command_line("speed -3").unwrap();assert_eq!(d.speed_mult,0.25);
+    d.run_command_line("speed 9").unwrap();assert_eq!(d.speed_mult,4.);
+    d.show.midi=vec![serde_json::from_value(json!({"status":176,"key":3,"target":"Speed master","scene":0})).unwrap()];
+    d.handle_midi_message(midi::Message::Control(0xb0,3,0),None);assert_eq!(d.speed_mult,0.25);
+
+    let mut show=Show::default();show.profiles.push(template("DMX flame machine (1"));show.bpm=20.;
+    show.patch(show.profiles.len()-1,"Flame",1,1,1,false).unwrap();
+    for (label,speed) in [("frozen",0.0f32),("nan",f32::NAN),("slow",0.25)]{
+        let mut d=Desk::new(show.clone());let ctx=egui::Context::default();
+        d.run_command_line("pyro unlock").unwrap();
+        d.speed_mult=speed;d.fx_quant=desk::BeatQuant::Now;d.fx_beats=4.;
+        tick_at(&mut d,&ctx,10.0);d.trigger_fx(desk::FxKind::Flame);
+        tick_at(&mut d,&ctx,12.0);
+        assert!(d.levels[&1][0]>0||label!="slow","{label}: burst starts");
+        for t in [16.0,30.0,60.0]{tick_at(&mut d,&ctx,t);assert_eq!(d.levels[&1][0],0,"{label}: flame still on at {t}s");}
+        assert!(d.fx_triggers.is_empty(),"{label}: trigger ended");
+        // A looping burst is cut each cycle too.
+        d.fx_loop=true;d.trigger_fx(desk::FxKind::Flame);
+        let mut longest=0.;let mut on_since=None;
+        for k in 0..600{let t=61.0+k as f64*0.1;tick_at(&mut d,&ctx,t);
+            if d.levels[&1][0]>0{let s=*on_since.get_or_insert(t);longest=f64::max(longest,t-s);}else{on_since=None;}}
+        assert!(longest<=4.05,"{label}: loop held the flame {longest:.1}s");
+    }
 }

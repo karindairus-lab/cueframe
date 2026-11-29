@@ -86,11 +86,10 @@ impl Desk {
                 }
                 let pyro_lbl = if self.pyro_locked { "Pyro Safe" } else { "Pyro Armed" };
                 if crate::ui_kit::chip(ui, pyro_lbl, self.pyro_locked, Some(if self.pyro_locked { WARN } else { OK }))
-                    .on_hover_text("Safety lock prevents accidental Flame, CO2, Spark & Confetti DMX firing")
+                    .on_hover_text("Safety lock holds Flame, CO2, Spark, Confetti & Laser DMX at zero")
                     .clicked()
                 {
-                    self.pyro_locked = !self.pyro_locked;
-                    self.force_redraw = true;
+                    self.set_pyro_locked(!self.pyro_locked);
                     self.notify(if self.pyro_locked { "Pyro safety lock enabled." } else { "Pyro outputs armed." }, false);
                 }
                 if self.blind && crate::ui_kit::button(ui, "Apply Blind", crate::ui_kit::Prominence::Primary).clicked() {

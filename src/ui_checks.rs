@@ -691,7 +691,7 @@ fn show_busk_and_group_masters_fit_cleanly() {
     frame(&mut d, &c, WIDE, 0.3, vec![]);
     let out = frame(&mut d, &c, WIDE, 0.4, vec![]);
     let all = texts(&out);
-    for needle in ["Pads", "Busk", "Groups", "LIVE POSITION & COLOR", "LIVE FX ENGINE", "Pyro Armed"] {
+    for needle in ["Pads", "Busk", "Groups", "LIVE POSITION & COLOR", "LIVE FX ENGINE", "Pyro Safe"] {
         assert!(all.iter().any(|(s, _)| s == needle), "Missing '{needle}' on Show Busk tab");
     }
 

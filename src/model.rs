@@ -79,6 +79,14 @@ pub struct ShutterRange { pub from:u8, pub to:u8, pub kind:ShutterMode }
 impl Profile{
     /// Effect machines (lasers, fog, haze, confetti, CO2, sparks, flames) fire from the intensity fader instead of emitting a light beam.
     pub fn is_effect(&self)->bool{matches!(self.kind.as_str(),"Laser"|"Fog machine"|"Hazer"|"Confetti"|"CO2 jet"|"Spark machine"|"Flame machine")}
+    /// Pyro and laser machines (flame, CO2, spark, confetti, laser), which the pyro lock holds at zero.
+    /// The bundled library, GDTF/QXF imports and CSV patches do not always set an effect kind, so the
+    /// kind (any case), the profile name, channel labels and the safety-arm / laser-mode channels all
+    /// count. It errs toward locking: a light whose name says "laser" or "spark" is locked too.
+    pub fn is_pyro(&self)->bool{
+        self.channels.iter().any(|c|c=="arm"||c=="laserMode")
+            ||hazard_text(&self.kind)||hazard_text(&self.name)||self.labels.iter().any(|l|hazard_text(l))
+    }
 
     pub fn new(name:&str,kind:&str,attrs:&str)->Self{Self{name:name.into(),kind:kind.into(),channels:attrs.split_whitespace().map(String::from).collect(),pan:540.,tilt:270.,defaults:vec![],labels:vec![],wheel:vec![],shutter:vec![],gobos:vec![],prism_on:vec![]}}
     pub fn default_byte(&self,attr:&str)->Option<u8>{
@@ -110,6 +118,15 @@ impl Profile{
         }};
         (time*rate).fract()<0.35
     }
+}
+/// True when a name or label names a pyro or laser effect. Case-insensitive, no allocation.
+pub fn hazard_text(s:&str)->bool{
+    let b=s.as_bytes();
+    let has=|n:&str|b.windows(n.len()).any(|w|w.eq_ignore_ascii_case(n.as_bytes()));
+    if ["flame","laser","pyro","co2","co₂","confetti","spark","cryo","streamer","firework","gerb"].iter().any(|n|has(n)){return true}
+    // "fire" only as its own word, so a "Fireball" PAR is not taken for a flame unit.
+    b.windows(4).enumerate().any(|(i,w)|w.eq_ignore_ascii_case(b"fire")
+        &&(i==0||!b[i-1].is_ascii_alphabetic())&&b.get(i+4).is_none_or(|c|!c.is_ascii_alphabetic()))
 }
 fn profiles()->Vec<Profile>{[
     ("Moving wash · 11","Moving head","pan panFine tilt tiltFine speed dimmer strobe red green blue white"),
@@ -180,6 +197,9 @@ impl Default for Show{fn default()->Self{Self{version:1,name:"Untitled show".int
 impl Show{
     pub fn id(&mut self)->u32{let n=self.next_id;self.next_id+=1;n}
     pub fn fixture(&self,id:u32)->Option<&Fixture>{self.fixtures.iter().find(|f|f.id==id)}
+    /// The single pyro/laser classification used by the lock (DMX, preview and triggers).
+    /// A fixture patched with a generic profile still counts when its own name says flame, laser and so on.
+    pub fn is_pyro(&self,f:&Fixture)->bool{hazard_text(&f.name)||self.profiles.get(f.profile).is_none_or(Profile::is_pyro)}
     pub fn scene(&self,id:u32)->Option<&Scene>{self.scenes.iter().find(|s|s.id==id)}
     pub fn preset(&self,id:u32)->Option<&Preset>{self.presets.iter().find(|p|p.id==id)}
     pub fn resolve_presets(&self,fixture_id:u32,mut p:Program)->Program{

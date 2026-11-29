@@ -27,7 +27,17 @@ impl FxKind{
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 pub enum BeatQuant{Now,Beat,Bar}
 #[derive(Clone,Copy,Debug)]
-pub struct FxTrigger{pub kind:FxKind,pub start_beat:f32,pub end_beat:f32,pub repeat_beats:Option<f32>,pub duty:f32}
+pub struct FxTrigger{pub kind:FxKind,pub start_beat:f32,pub end_beat:f32,pub repeat_beats:Option<f32>,pub duty:f32,
+    /// Longest a burst (or one loop cycle) may stay on, in seconds, whatever the beat does.
+    pub max_secs:f32,on_since:Option<f32>,cut:Option<i64>,fired:bool}
+/// Hard ceiling on one pyro/laser burst. Beat time can crawl (20 BPM × 0.25) or stall, so bursts also end on the clock.
+pub const FX_MAX_BURST_S:f32=4.;
+fn fx_cycle(t:&FxTrigger,beat:f32)->i64{t.repeat_beats.map_or(0,|p|((beat-t.start_beat)/p.max(0.25)).floor() as i64)}
+/// The trigger's level now: the beat envelope, unless the clock has already cut this burst.
+fn fx_level(t:&FxTrigger,beat:f32)->Option<(bool,f32)>{
+    let r=eval_fx_trigger(t,beat)?;
+    Some(if t.cut==Some(fx_cycle(t,beat)){(r.0,0.)}else{r})
+}
 fn eval_fx_trigger(t:&FxTrigger,beat:f32)->Option<(bool,f32)>{
     if beat<t.start_beat{return Some((true,0.))}
     if let Some(period)=t.repeat_beats{
@@ -82,7 +92,7 @@ impl Desk{
     pub fn new(show:Show)->Self{
         let mut camera=Camera::default();camera.fit_growth(&Stage::default(),&show.stage);
         let sel=show.fixtures.first().map(|f|BTreeSet::from([f.id])).unwrap_or_default();let sid=show.scenes.first().map(|s|s.id).unwrap_or(0);
-        Self{import_notes:vec![],import_report:false,source_path:None,cue_lanes:Default::default(),burst:None,cue_track:0,only_empty:false,new_track:String::new(),scene_starts:Default::default(),draft_steps:vec![],freeze:None,freeze_pad:false,strobe_pad:false,strobe_rate:8.,strobe_mode:0,strobe_white:false,blind:false,prog_fade:0.,speed_mult:1.,pyro_locked:false,show_dock_tab:0,prog_fade_from:Looks::new(),prog_fade_elapsed:0.,prog_fade_dur:0.,fx_quant:BeatQuant::Beat,fx_beats:1.,fx_loop:false,fx_triggers:vec![],library:None,library_query:String::new(),library_modes:vec![],library_open:false,library_kind:None,library_channels:0,library_pick:None,library_mode:None,hall_open:false,hall:[20.,25.,4.],led_layout_open:false,led_layout_replace:false,stage_snap:0.05,transform_drag:None,cutaway:false,remote:None,midi:Default::default(),player:Default::default(),track_job:None,music_sections:true,every_bars:4,after_save:None,floating_inspector:false,flash_saved:None,show,path:None,dirty:false,screen:Screen::Looks,tab_hold:None,last_screen:[Screen::Stage,Screen::Looks,Screen::Perform,Screen::Output],inspector:0,prog_tab:0,sel,object:None,camera,grid:true,beams:true,labels:false,tool:0,big:false,scene_page:0,edit_scene:None,stage_frame:None,tex:None,gpu:None,use_gpu:true,stage_key:0,last_geometry_key:0,last_static_key:0,last_stage_time:-1.,force_redraw:true,render_ema_ms:8.,drs_level:0,drs_hold:0,stage_cache:Default::default(),drawn_looks:Looks::new(),phases:Default::default(),spinning:false,quality:2,geometry_revision:0,scene_time:0.,beat:0.,time:0.,last_time:-1.,black:false,strobe:false,playing:false,tc_run:false,playhead:0.,cue:None,auto_follow:true,fade_from:Looks::new(),fade_elapsed:0.,fade_len:0.,fade_delay:0.,fade_pos_len:0.,fade_col_len:0.,last_trigger:0.,selected_cue_scene:sid,snap:0,live:Looks::new(),levels:Frames::new(),output:Output::default(),mon_u:1,mon_page:0,parked:Default::default(),park_selected:None,preset_kind:PresetKind::All,preset_name:String::new(),cmd_input:String::new(),cmd_focus:false,artnet_nodes:vec![],artnet_scan:None,usb_ports:vec![],filter:String::new(),patch_profile:0,patch_u:1,patch_a:1,patch_n:1,patch_name:"Wash".into(),floor:false,add_object:0,show_patch:false,show_objects:false,palette_name:"New palette".into(),group_name:"New group".into(),new_page:"New page".into(),new_scene:"New scene".into(),msg:String::new(),msg_error:false,file:None,filename:String::new(),overwrite:false,confirm:None,allow_close:false,undo:VecDeque::new(),redo:vec![],grouped:false,reset_history:false,tap_times:VecDeque::new(),status_time:0.,sidebar:true,help:false,flash_held:None,selected_only:false}
+        Self{import_notes:vec![],import_report:false,source_path:None,cue_lanes:Default::default(),burst:None,cue_track:0,only_empty:false,new_track:String::new(),scene_starts:Default::default(),draft_steps:vec![],freeze:None,freeze_pad:false,strobe_pad:false,strobe_rate:8.,strobe_mode:0,strobe_white:false,blind:false,prog_fade:0.,speed_mult:1.,pyro_locked:true,show_dock_tab:0,prog_fade_from:Looks::new(),prog_fade_elapsed:0.,prog_fade_dur:0.,fx_quant:BeatQuant::Beat,fx_beats:1.,fx_loop:false,fx_triggers:vec![],library:None,library_query:String::new(),library_modes:vec![],library_open:false,library_kind:None,library_channels:0,library_pick:None,library_mode:None,hall_open:false,hall:[20.,25.,4.],led_layout_open:false,led_layout_replace:false,stage_snap:0.05,transform_drag:None,cutaway:false,remote:None,midi:Default::default(),player:Default::default(),track_job:None,music_sections:true,every_bars:4,after_save:None,floating_inspector:false,flash_saved:None,show,path:None,dirty:false,screen:Screen::Looks,tab_hold:None,last_screen:[Screen::Stage,Screen::Looks,Screen::Perform,Screen::Output],inspector:0,prog_tab:0,sel,object:None,camera,grid:true,beams:true,labels:false,tool:0,big:false,scene_page:0,edit_scene:None,stage_frame:None,tex:None,gpu:None,use_gpu:true,stage_key:0,last_geometry_key:0,last_static_key:0,last_stage_time:-1.,force_redraw:true,render_ema_ms:8.,drs_level:0,drs_hold:0,stage_cache:Default::default(),drawn_looks:Looks::new(),phases:Default::default(),spinning:false,quality:2,geometry_revision:0,scene_time:0.,beat:0.,time:0.,last_time:-1.,black:false,strobe:false,playing:false,tc_run:false,playhead:0.,cue:None,auto_follow:true,fade_from:Looks::new(),fade_elapsed:0.,fade_len:0.,fade_delay:0.,fade_pos_len:0.,fade_col_len:0.,last_trigger:0.,selected_cue_scene:sid,snap:0,live:Looks::new(),levels:Frames::new(),output:Output::default(),mon_u:1,mon_page:0,parked:Default::default(),park_selected:None,preset_kind:PresetKind::All,preset_name:String::new(),cmd_input:String::new(),cmd_focus:false,artnet_nodes:vec![],artnet_scan:None,usb_ports:vec![],filter:String::new(),patch_profile:0,patch_u:1,patch_a:1,patch_n:1,patch_name:"Wash".into(),floor:false,add_object:0,show_patch:false,show_objects:false,palette_name:"New palette".into(),group_name:"New group".into(),new_page:"New page".into(),new_scene:"New scene".into(),msg:String::new(),msg_error:false,file:None,filename:String::new(),overwrite:false,confirm:None,allow_close:false,undo:VecDeque::new(),redo:vec![],grouped:false,reset_history:false,tap_times:VecDeque::new(),status_time:0.,sidebar:true,help:false,flash_held:None,selected_only:false}
     }
     pub fn init_gpu(&mut self,gl:std::sync::Arc<eframe::glow::Context>){
         if let Ok(stage)=render::gpu::GpuStage::new(gl){
@@ -354,7 +364,7 @@ impl Desk{
     }
     pub fn release(&mut self){self.freeze=None;self.strobe_pad=false;self.burst=None;self.fx_triggers.clear();self.cue_lanes.clear();self.show.programmer.clear();self.show.on_air.clear();self.fade_len=0.;self.fade_delay=0.;self.fade_pos_len=0.;self.fade_col_len=0.;self.strobe=false;self.flash_held=None;self.flash_saved=None;self.playing=false;self.tc_run=false;self.cue=None}
     pub fn trigger_fx(&mut self,kind:FxKind){
-        if self.pyro_locked && kind!=FxKind::Laser{
+        if self.pyro_locked{
             self.notify("Pyro safety lock is active — unlock Pyro Safe to fire effects.",true);
             return;
         }
@@ -373,9 +383,12 @@ impl Desk{
                 if bar_pos<0.04{self.beat}else{(self.beat/4.0).floor()*4.0+4.0}
             }
         };
-        let dur=self.fx_beats.max(0.25);
+        let dur=if self.fx_beats.is_finite(){self.fx_beats.clamp(0.25,16.)}else{1.};
         let repeat_beats=self.fx_loop.then_some(if self.fx_quant==BeatQuant::Bar{4.0_f32.max(dur)}else{dur.max(1.0)});
-        self.fx_triggers.push(FxTrigger{kind,start_beat,end_beat:start_beat+dur,repeat_beats,duty:0.75});
+        let beats_per_s=self.show.bpm.max(1.)*self.speed()/60.;
+        let on_beats=repeat_beats.map_or(dur,|p|p*0.75);
+        let max_secs=(on_beats/beats_per_s).min(FX_MAX_BURST_S);
+        self.fx_triggers.push(FxTrigger{kind,start_beat,end_beat:start_beat+dur,repeat_beats,duty:0.75,max_secs,on_since:None,cut:None,fired:false});
         self.force_redraw=true;
         if self.fx_quant==BeatQuant::Now||start_beat<=self.beat+0.05{
             self.notify(format!("Fired {} on beat!",kind.label()),false);
@@ -387,7 +400,7 @@ impl Desk{
         let (mut armed,mut firing)=(false,false);
         for t in &self.fx_triggers{
             if t.kind!=kind{continue}
-            if let Some((is_armed,lvl))=eval_fx_trigger(t,self.beat){
+            if let Some((is_armed,lvl))=fx_level(t,self.beat){
                 armed|=is_armed;
                 firing|=lvl>0.01;
             }
@@ -396,6 +409,27 @@ impl Desk{
     }
     pub fn sync_downbeat(&mut self){self.beat=(self.beat/4.0).round()*4.0;self.notify("Beat 1 synced.",false);}
     pub fn clear_fx_triggers(&mut self){self.fx_triggers.clear();self.force_redraw=true;}
+    /// Engaging the lock also drops every running or armed pyro/laser trigger, so unlocking never resumes an old loop.
+    pub fn set_pyro_locked(&mut self,on:bool){
+        self.pyro_locked=on;
+        if on{self.fx_triggers.clear();}
+        self.force_redraw=true;
+    }
+    /// The FX speed master as used: finite and within 0.25–4×.
+    pub fn speed(&self)->f32{if self.speed_mult.is_finite(){self.speed_mult.clamp(0.25,4.)}else{1.}}
+    /// Pyro/laser fixtures, by the one classifier in the model.
+    fn pyro_ids(&self)->BTreeSet<u32>{
+        self.show.fixtures.iter().filter(|f|self.show.is_pyro(f)).map(|f|f.id).collect()
+    }
+    /// The pyro lock, applied as the last step to the frames that leave: every patched channel of
+    /// every pyro/laser fixture is zero, whatever scene, programmer, freeze, park or override set.
+    fn lock_frames(&self,frames:&mut Frames,pyro:&BTreeSet<u32>){
+        for f in self.show.fixtures.iter().filter(|f|pyro.contains(&f.id)){
+            let n=self.show.profiles.get(f.profile).map_or(512,|p|p.channels.len());
+            let a=(f.address as usize).saturating_sub(1).min(512);
+            for b in &mut frames.entry(f.universe).or_insert([0;512])[a..(a+n).min(512)]{*b=0;}
+        }
+    }
     pub fn record(&mut self){
         let mut looks=self.source();if self.selected_only{looks.retain(|id,_|self.sel.contains(id))}
         if looks.is_empty(){self.notify("Select or patch fixtures before recording a scene.",true);return}
@@ -446,7 +480,7 @@ impl Desk{
         if !self.fx_triggers.is_empty(){
             let beat_now=self.beat;
             let active_fx:Vec<(FxKind,f32)>=self.fx_triggers.iter().filter_map(|t|{
-                eval_fx_trigger(t,beat_now).and_then(|(_,lvl)|(lvl>0.001).then_some((t.kind,lvl)))
+                fx_level(t,beat_now).and_then(|(_,lvl)|(lvl>0.001).then_some((t.kind,lvl)))
             }).collect();
             for f in &self.show.fixtures{
                 let Some(pf)=self.show.profiles.get(f.profile) else{continue};
@@ -454,13 +488,6 @@ impl Desk{
                 let lvl=active_fx.iter().filter(|(k,_)|k.matches_profile(&pf.kind)).map(|(_,l)|*l).fold(0f32,f32::max);
                 if lvl>0.001{
                     if let Some(l)=out.get_mut(&f.id){l.dim=l.dim.max(lvl*self.show.master);}
-                }
-            }
-        }
-        if self.pyro_locked{
-            for f in &self.show.fixtures{
-                if self.show.profiles.get(f.profile).is_some_and(|pf|matches!(pf.kind.as_str(),"Flame machine"|"CO2 jet"|"Spark machine"|"Confetti")){
-                    if let Some(l)=out.get_mut(&f.id){l.dim=0.;}
                 }
             }
         }
@@ -472,7 +499,7 @@ impl Desk{
         if self.black{for l in out.values_mut(){l.dim=0.;}}
     }
     pub fn tick(&mut self,ctx:&Context){
-        let now=ctx.input(|i|i.time);let dt=if self.last_time<0.{0.}else{(now-self.last_time).max(0.) as f32};self.last_time=now;self.time+=dt;self.scene_time+=dt;self.beat+=dt*(self.show.bpm*self.speed_mult.max(0.))/60.;self.fade_elapsed+=dt;self.prog_fade_elapsed+=dt;
+        let now=ctx.input(|i|i.time);let dt=if self.last_time<0.{0.}else{(now-self.last_time).max(0.) as f32};self.last_time=now;self.time+=dt;self.scene_time+=dt;self.beat+=dt*(self.show.bpm*self.speed())/60.;self.fade_elapsed+=dt;self.prog_fade_elapsed+=dt;
         if self.tc_run{let prev=self.playhead;self.playhead+=dt;
             let mut due:Vec<(usize,f32)>=self.show.cues.iter().enumerate().filter(|(_,c)|c.timed&&(c.at>prev||prev==0.)&&c.at<=self.playhead).map(|(i,c)|(i,c.at)).collect();due.sort_by(|a,b|a.1.total_cmp(&b.1));for (i,_) in due{self.fire_cue(i);}
             if !self.show.cues.is_empty()&&self.show.music.is_none()&&self.playhead>=self.show.cues.iter().map(|c|c.at+c.hold.max(c.fade)).fold(0.,f32::max){self.tc_run=false}
@@ -492,8 +519,23 @@ impl Desk{
             if let Some(remote)=&self.remote{let scenes:Vec<_>=self.show.scenes.iter().filter(|s|s.page==self.scene_page).map(|s|(s.id,&s.name,s.color,self.show.on_air.contains(&s.id))).collect();
                 if let Ok(data)=serde_json::to_vec(&serde_json::json!({"name":self.show.name,"black":self.black,"master":self.show.master,"scenes":scenes})){remote.publish(data);}}
         }
-        let beat_now=self.beat;
-        self.fx_triggers.retain(|t|eval_fx_trigger(t,beat_now).is_some());
+        let (beat_now,time_now)=(self.beat,self.time);
+        if self.pyro_locked{self.fx_triggers.clear();}
+        // A burst ends when its beat envelope ends or when it has been on for max_secs, whichever is first.
+        self.fx_triggers.retain_mut(|t|{
+            let Some((_,lvl))=eval_fx_trigger(t,beat_now)else{return false};
+            let cycle=fx_cycle(t,beat_now);
+            if lvl>0.001 && t.cut!=Some(cycle){
+                t.fired=true;
+                let since=*t.on_since.get_or_insert(time_now);
+                if time_now-since>=t.max_secs{if t.repeat_beats.is_none(){return false}t.cut=Some(cycle);t.on_since=None;}
+            }else{
+                t.on_since=None;
+                if t.repeat_beats.is_none()&&t.fired{return false}
+            }
+            true
+        });
+        let pyro=self.pyro_ids();
         let mut out=self.source_with(true);
         self.finalize_evaluated(&mut out);
         if self.burst.is_some_and(|(until,_,_,_)|self.time>=until){self.burst=None;}
@@ -504,16 +546,17 @@ impl Desk{
         if held!=previous{let last=self.freeze.take().map(|f|f.2).unwrap_or_else(||self.live.clone());self.freeze=Some((held,self.time,last));}
         if let Some((on,start,frozen))=&mut self.freeze{
             let elapsed=self.time-*start;let advance=if *on{1.-crate::playback::smooth(elapsed/0.3)}else{crate::playback::smooth(elapsed/0.5)};
-            for (id,p) in &mut out{let old=frozen.entry(*id).or_insert(*p);*old=old.blend(*p,advance);*p=*old;}
+            for (id,p) in &mut out{if pyro.contains(id){continue}let old=frozen.entry(*id).or_insert(*p);*old=old.blend(*p,advance);*p=*old;}
             if !*on && elapsed>=0.5{self.freeze=None;}
         }
         self.apply_post_fx(&mut out);
+        if self.pyro_locked{for id in &pyro{if let Some(l)=out.get_mut(id){l.dim=0.;}}}
 
         let dmx_source=if self.blind{
             let mut dmx_out=self.source_with(false);
             self.finalize_evaluated(&mut dmx_out);
             if let Some((_,_,frozen))=&self.freeze{
-                for (id,p) in &mut dmx_out{if let Some(fp)=frozen.get(id){*p=*fp;}}
+                for (id,p) in &mut dmx_out{if pyro.contains(id){continue}if let Some(fp)=frozen.get(id){*p=*fp;}}
             }
             self.apply_post_fx(&mut dmx_out);
             Some(dmx_out)
@@ -534,6 +577,7 @@ impl Desk{
         self.live=out;
         self.levels=output::frames(&self.show,dmx_source.as_ref().unwrap_or(&self.live),self.beat);
         for (&(u,ch),&val) in &self.parked{if ch<512{let frame=self.levels.entry(u).or_insert([0;512]);frame[ch]=val;}}
+        if self.pyro_locked{let mut levels=std::mem::take(&mut self.levels);self.lock_frames(&mut levels,&pyro);self.levels=levels;}
         if let Err(e)=self.output.tick(&self.levels){self.output.stop();self.notify(format!("Output stopped. {e}"),true);}
     }
     pub fn store_preset(&mut self,kind:PresetKind,name:&str)->u32{
@@ -661,11 +705,13 @@ impl Desk{
             }
             "speed"=>{
                 let m:f32=lc.get(1).and_then(|v|v.strip_suffix('x').unwrap_or(v).parse().ok()).ok_or("Specify FX speed multiplier (0.25–4).")?;
-                self.speed_mult=m.clamp(0.,4.);
+                if !m.is_finite(){return Err("Speed must be a number from 0.25 to 4.".into())}
+                self.speed_mult=m.clamp(0.25,4.);
                 return Ok(format!("Speed master {:.2}×.",self.speed_mult));
             }
             "pyro"=>{
-                self.pyro_locked=match lc.get(1).map(String::as_str){Some("lock"|"safe")=>true,Some("unlock"|"arm")=>false,_=>!self.pyro_locked};
+                let on=match lc.get(1).map(String::as_str){Some("lock"|"safe")=>true,Some("unlock"|"arm")=>false,_=>!self.pyro_locked};
+                self.set_pyro_locked(on);
                 return Ok(if self.pyro_locked{"Pyro safety lock enabled.".into()}else{"Pyro armed.".into()});
             }
             "go"=>{self.go(false);return Ok("Go.".into())}
