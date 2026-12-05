@@ -1,5 +1,5 @@
 use serde::{Deserialize, Serialize};
-use std::{collections::{BTreeMap, BTreeSet}, f32::consts::TAU, ops::{Add, Sub, Mul}};
+use std::{collections::{BTreeMap, BTreeSet}, f32::consts::TAU, ops::{Add, Sub, Mul}, sync::Arc};
 
 #[derive(Clone,Copy,Default,Debug,PartialEq,Serialize,Deserialize)]
 pub struct V {pub x:f32,pub y:f32,pub z:f32}
@@ -27,6 +27,14 @@ pub const FX:&[&str]=&["Static","Circle","Figure eight","Pan sweep","Tilt sweep"
 pub const KEYS:&str="1234567890qwertyuiopasdfghjklzxcvbnm";
 #[derive(Clone,Copy,Debug,Serialize,Deserialize,PartialEq)]
 pub struct TiltSaw{pub beats:f32,pub size:f32,pub phase:f32}
+#[derive(Clone,Copy,Debug,Default,PartialEq,Eq,Serialize,Deserialize)]
+pub enum PresetKind{#[default] All,Dimmer,Position,Color,Beam}
+#[derive(Clone,Copy,Debug,Default,PartialEq,Eq,Serialize,Deserialize)]
+pub enum MergeMode{#[default] Ltp,Htp,Temp}
+#[derive(Clone,Copy,Debug,PartialEq,Serialize,Deserialize)]
+#[serde(default)]
+pub struct Matricks{pub groups:u8,pub blocks:u8,pub wings:u8,pub form:u8,pub phase:f32}
+impl Default for Matricks{fn default()->Self{Self{groups:0,blocks:1,wings:1,form:0,phase:0.}}}
 #[derive(Clone,Copy,Debug,Serialize,Deserialize,PartialEq)]
 #[serde(default)]
 pub struct Program {
@@ -35,16 +43,21 @@ pub struct Program {
     pub prism_rays:Option<u8>,pub prism_spread:Option<f32>,pub prism_angle:Option<f32>,
     #[serde(skip_serializing_if="Option::is_none")]pub fx_slot:Option<f32>,
     #[serde(skip_serializing_if="Option::is_none")]pub tilt_saw:Option<TiltSaw>,
+    #[serde(default,skip_serializing_if="Option::is_none")]pub preset_pos:Option<u32>,
+    #[serde(default,skip_serializing_if="Option::is_none")]pub preset_color:Option<u32>,
+    #[serde(default,skip_serializing_if="Option::is_none")]pub preset_beam:Option<u32>,
+    #[serde(default,skip_serializing_if="Option::is_none")]pub matricks:Option<Matricks>,
 }
-impl Default for Program{fn default()->Self{Self{rgb:[255;3],dim:1.,pan:0.,tilt:0.,zoom:0.,strobe:0.,white:0,amber:0,uv:0,gobo:0,prism:0,frost:0,focus:128,gobo_rot:0,prism_rot:0,fx:0,beats:4.,size:0.35,spread:0.25,prism_rays:None,prism_spread:None,prism_angle:None,fx_slot:None,tilt_saw:None}}}
+impl Default for Program{fn default()->Self{Self{rgb:[255;3],dim:1.,pan:0.,tilt:0.,zoom:0.,strobe:0.,white:0,amber:0,uv:0,gobo:0,prism:0,frost:0,focus:128,gobo_rot:0,prism_rot:0,fx:0,beats:4.,size:0.35,spread:0.25,prism_rays:None,prism_spread:None,prism_angle:None,fx_slot:None,tilt_saw:None,preset_pos:None,preset_color:None,preset_beam:None,matricks:None}}}
 impl Program{
     pub fn set_fx(&mut self,fx:usize){self.fx=fx;self.fx_slot=None;self.beats=match fx{1..=5|12..=15=>4.,6|7=>8.,_=>1.};self.size=if (1..=5).contains(&fx){0.35}else{1.};self.spread=if fx==8{1.}else if (1..=5).contains(&fx){0.25}else{0.};}
-    pub fn blend(self,b:Self,t:f32)->Self{
-        let mix=|a:f32,b:f32|a+(b-a)*t;
-        let mut p=if t<0.5{self}else{b};
-        p.rgb=std::array::from_fn(|i|mix(self.rgb[i] as f32,b.rgb[i] as f32).round() as u8);
-        p.dim=mix(self.dim,b.dim);p.pan=mix(self.pan,b.pan);p.tilt=mix(self.tilt,b.tilt);p.zoom=mix(self.zoom,b.zoom);
-        p.white=mix(self.white as f32,b.white as f32) as u8;p.amber=mix(self.amber as f32,b.amber as f32) as u8;p.uv=mix(self.uv as f32,b.uv as f32) as u8;p
+    pub fn blend(self,b:Self,t:f32)->Self{self.blend_parts(b,t,t,t)}
+    pub fn blend_parts(self,b:Self,dim_t:f32,pos_t:f32,col_t:f32)->Self{
+        let mix=|a:f32,b:f32,t:f32|a+(b-a)*t;
+        let mut p=if dim_t<0.5{self}else{b};
+        p.rgb=std::array::from_fn(|i|mix(self.rgb[i] as f32,b.rgb[i] as f32,col_t).round() as u8);
+        p.dim=mix(self.dim,b.dim,dim_t);p.pan=mix(self.pan,b.pan,pos_t);p.tilt=mix(self.tilt,b.tilt,pos_t);p.zoom=mix(self.zoom,b.zoom,dim_t);
+        p.white=mix(self.white as f32,b.white as f32,col_t) as u8;p.amber=mix(self.amber as f32,b.amber as f32,col_t) as u8;p.uv=mix(self.uv as f32,b.uv as f32,col_t) as u8;p
     }
     pub fn rendered_rgb(self)->[u8;3]{let [r,g,b]=self.rgb.map(f32::from);let (w,a,u)=(self.white as f32,self.amber as f32,self.uv as f32);
         [r+w+a+0.45*u,g+w+0.75*a,b+w+u].map(|x|(x*self.dim).clamp(0.,255.) as u8)}
@@ -57,6 +70,9 @@ pub struct Profile{pub name:String,pub kind:String,pub channels:Vec<String>,pub 
     #[serde(default,skip_serializing_if="Vec::is_empty")] pub shutter:Vec<ShutterRange>,
     #[serde(default,skip_serializing_if="Vec::is_empty")] pub gobos:Vec<crate::optics::GoboSlot>,
     #[serde(default,skip_serializing_if="Vec::is_empty")] pub prism_on:Vec<[u8;2]>,
+    /// Imported without a fixture type (GDTF, or QXF/OFL of an unknown type) and with channels the
+    /// importer could not identify: those channels could be laser or pyro controls, so the lock holds them.
+    #[serde(default,skip_serializing_if="std::ops::Not::not")] pub unverified:bool,
 }
 #[derive(Clone,Copy,Serialize,Deserialize,Debug,PartialEq)]
 #[serde(rename_all="lowercase")]
@@ -66,8 +82,22 @@ pub struct ShutterRange { pub from:u8, pub to:u8, pub kind:ShutterMode }
 impl Profile{
     /// Effect machines (lasers, fog, haze, confetti, CO2, sparks, flames) fire from the intensity fader instead of emitting a light beam.
     pub fn is_effect(&self)->bool{matches!(self.kind.as_str(),"Laser"|"Fog machine"|"Hazer"|"Confetti"|"CO2 jet"|"Spark machine"|"Flame machine")}
+    /// Pyro and laser machines (flame, CO2, spark, confetti, laser), which the pyro lock holds at zero.
+    /// The bundled library, GDTF/QXF imports and CSV patches do not always set an effect kind, so the
+    /// kind (any case), the profile name, channel labels and the safety-arm / laser-mode channels all
+    /// count. It errs toward locking: a light whose name says "laser" or "spark" is locked too.
+    pub fn is_pyro(&self)->bool{
+        self.channels.iter().any(|c|c=="arm"||c=="laserMode")
+            ||hazard_text(&self.kind)||hazard_text(&self.name)||self.labels.iter().any(|l|hazard_text(l))
+            ||self.unverified&&self.channels.iter().any(|c|c=="unused")
+    }
+    /// A pyro/laser machine as a whole: an effect kind (any case), or a safety/arm channel.
+    pub fn pyro_whole(&self)->bool{
+        ["laser","flame machine","co2 jet","spark machine","confetti"].iter().any(|k|self.kind.eq_ignore_ascii_case(k))
+            ||self.channels.iter().any(|c|c=="arm")||self.labels.iter().any(|l|has_word(l,"arm")||has_word(l,"safety"))
+    }
 
-    pub fn new(name:&str,kind:&str,attrs:&str)->Self{Self{name:name.into(),kind:kind.into(),channels:attrs.split_whitespace().map(String::from).collect(),pan:540.,tilt:270.,defaults:vec![],labels:vec![],wheel:vec![],shutter:vec![],gobos:vec![],prism_on:vec![]}}
+    pub fn new(name:&str,kind:&str,attrs:&str)->Self{Self{name:name.into(),kind:kind.into(),channels:attrs.split_whitespace().map(String::from).collect(),pan:540.,tilt:270.,defaults:vec![],labels:vec![],wheel:vec![],shutter:vec![],gobos:vec![],prism_on:vec![],unverified:false}}
     pub fn default_byte(&self,attr:&str)->Option<u8>{
         self.channels.iter().position(|a|a==attr).and_then(|i|self.defaults.get(i).copied())
     }
@@ -98,6 +128,27 @@ impl Profile{
         (time*rate).fract()<0.35
     }
 }
+/// True when a name or label names a pyro or laser effect. Case-insensitive, no allocation.
+pub fn hazard_text(s:&str)->bool{
+    let b=s.as_bytes();
+    let has=|n:&str|b.windows(n.len()).any(|w|w.eq_ignore_ascii_case(n.as_bytes()));
+    if ["flame","laser","pyro","co2","co₂","confetti","cryo","streamer","firework","gerb"].iter().any(|n|has(n)){return true}
+    // "spark" but not "sparkle" (an effect wheel or LED glitter); "fire" only as its own word ("Fireball" is a PAR).
+    b.windows(5).enumerate().any(|(i,w)|w.eq_ignore_ascii_case(b"spark")&&!b.get(i+5..i+7).is_some_and(|t|t.eq_ignore_ascii_case(b"le")))
+        ||has_word(s,"fire")
+}
+/// Case-insensitive whole-word match (ASCII letters delimit words).
+fn has_word(s:&str,w:&str)->bool{
+    let b=s.as_bytes();let n=w.len();
+    b.windows(n).enumerate().any(|(i,x)|x.eq_ignore_ascii_case(w.as_bytes())&&(i==0||!b[i-1].is_ascii_alphabetic())&&b.get(i+n).is_none_or(|c|!c.is_ascii_alphabetic()))
+}
+/// What the pyro lock holds at zero for one fixture.
+pub struct PyroMask{
+    /// The whole fixture is a pyro/laser machine (its preview is dark and freeze skips it).
+    pub whole:bool,
+    /// Channel offsets held at zero.
+    pub channels:Vec<usize>,
+}
 fn profiles()->Vec<Profile>{[
     ("Moving wash · 11","Moving head","pan panFine tilt tiltFine speed dimmer strobe red green blue white"),
     ("Wash PAR · 6","Wash","dimmer red green blue white strobe"),("Backlight · 6","Wash","red green blue white amber uv"),
@@ -108,8 +159,9 @@ fn profiles()->Vec<Profile>{[
 ].into_iter().map(|(a,b,c)|Profile::new(a,b,c)).collect()}
 #[derive(Clone,Serialize,Deserialize,PartialEq,Debug)]
 pub struct Fixture{pub id:u32,pub name:String,pub profile:usize,pub universe:u16,pub address:u16,pub pos:V,pub rot:V,pub home:Program,#[serde(default)] pub invert_pan:bool,#[serde(default)] pub invert_tilt:bool,#[serde(default,skip_serializing_if="BTreeMap::is_empty")] pub channels:BTreeMap<usize,u8>}
+fn triangles_empty(t:&Arc<Vec<[V;3]>>)->bool{t.is_empty()}
 #[derive(Clone,Serialize,Deserialize,PartialEq,Debug)]
-pub struct Object{pub id:u32,pub kind:String,pub name:String,pub pos:V,pub size:V,pub rot:V,pub color:[u8;3],#[serde(default,skip_serializing_if="Vec::is_empty")] pub triangles:Vec<[V;3]>,
+pub struct Object{pub id:u32,pub kind:String,pub name:String,pub pos:V,pub size:V,pub rot:V,pub color:[u8;3],#[serde(default,skip_serializing_if="triangles_empty")] pub triangles:Arc<Vec<[V;3]>>,
     #[serde(flatten)] pub surface:crate::stage_tools::Finish,
 }
 pub const OBJECTS:&[(&str,V)]=&[
@@ -121,16 +173,27 @@ pub struct Stage{pub width:f32,pub depth:f32,pub height:f32,pub rig:f32,pub haze
 impl Default for Stage{fn default()->Self{Self{width:12.,depth:8.,height:1.,rig:6.,haze:0.5,platform:true,backdrop:false,objects:vec![]}}}
 pub type Looks=BTreeMap<u32,Program>;
 #[derive(Clone,Serialize,Deserialize,PartialEq,Debug)]
-pub struct Scene{pub id:u32,pub name:String,pub color:[u8;3],pub page:usize,pub flash:bool,pub fade:f32,pub looks:Looks,#[serde(default="full_level")]pub level:f32,#[serde(default)]pub chase:crate::playback::Chase}
+pub struct Preset{pub id:u32,pub name:String,pub kind:PresetKind,pub looks:Looks,#[serde(default,skip_serializing_if="Option::is_none")]pub universal:Option<Program>}
+#[derive(Clone,Default,Serialize,Deserialize,PartialEq,Debug)]
+#[serde(default)]
+pub struct Scene{pub id:u32,pub name:String,pub color:[u8;3],pub page:usize,pub flash:bool,pub fade:f32,pub looks:Looks,#[serde(default="full_level")]pub level:f32,#[serde(default)]pub chase:crate::playback::Chase,#[serde(default)]pub merge:MergeMode}
 fn full_level()->f32{1.}
-#[derive(Clone,Serialize,Deserialize,PartialEq,Debug)]
+#[derive(Clone,Default,Serialize,Deserialize,PartialEq,Debug)]
+#[serde(default)]
 pub struct Cue{pub scene:u32,pub name:String,pub at:f32,pub fade:f32,pub hold:f32,pub follow:bool,
-    #[serde(default)]pub track:usize,#[serde(default="timed")]pub timed:bool,#[serde(default)]pub action:CueAction}
+    #[serde(default)]pub track:usize,#[serde(default="timed")]pub timed:bool,#[serde(default)]pub action:CueAction,
+    #[serde(default)]pub delay:f32,#[serde(default,skip_serializing_if="Option::is_none")]pub pos_fade:Option<f32>,
+    #[serde(default,skip_serializing_if="Option::is_none")]pub color_fade:Option<f32>,#[serde(default)]pub mib:bool}
 fn timed()->bool{true}
 #[derive(Clone,Copy,Debug,Default,PartialEq,Serialize,Deserialize)]
 pub enum CueAction{#[default] Look,Blackout{all:bool},Strobe{duration:f32,rate:f32,mode:usize,white:bool}}
-#[derive(Clone,Default,Serialize,Deserialize,PartialEq,Debug)]
-pub struct Group{pub name:String,pub fixtures:Vec<u32>}
+fn is_full_level(v:&f32)->bool{(*v-1.).abs()<1e-6}
+#[derive(Clone,Serialize,Deserialize,PartialEq,Debug)]
+pub struct Group{pub name:String,pub fixtures:Vec<u32>,#[serde(default="full_level",skip_serializing_if="is_full_level")]pub level:f32,
+    /// Stable identity for references such as MIDI mappings; 0 until assigned (older files have none).
+    #[serde(default,skip_serializing_if="is_zero")]pub id:u32}
+fn is_zero(v:&u32)->bool{*v==0}
+impl Default for Group{fn default()->Self{Self{name:String::new(),fixtures:Vec::new(),level:1.,id:0}}}
 #[derive(Clone,Serialize,Deserialize,PartialEq,Debug)]
 #[serde(default)]
 pub struct Pixels{pub cols:usize,pub rows:usize,pub mode:usize,pub colors:[[u8;3];2],pub speed:f32,pub scale:f32,pub mirrored:bool,pub image:Vec<[u8;3]>,pub image_w:usize,pub image_h:usize}
@@ -151,14 +214,64 @@ impl Pixels{
 #[serde(default)]
 pub struct Show{
     pub version:u32,pub name:String,pub music:Option<crate::music::Track>,pub midi:Vec<crate::midi::Mapping>,pub stage:Stage,pub profiles:Vec<Profile>,pub fixtures:Vec<Fixture>,pub scenes:Vec<Scene>,pub cues:Vec<Cue>,
-    pub on_air:Vec<u32>,pub programmer:Looks,pub groups:Vec<Group>,pub pages:Vec<String>,pub palettes:Vec<(String,Program)>,pub pixels:Pixels,
+    pub on_air:Vec<u32>,pub programmer:Looks,pub groups:Vec<Group>,pub pages:Vec<String>,pub palettes:Vec<(String,Program)>,#[serde(default,skip_serializing_if="Vec::is_empty")]pub presets:Vec<Preset>,pub pixels:Pixels,
     pub bpm:f32,pub fps:u32,pub master:f32,pub exclusive:bool,pub next_id:u32,pub tracks:Vec<String>,
 }
-impl Default for Show{fn default()->Self{Self{version:1,name:"Untitled show".into(),music:None,midi:vec![],stage:Stage::default(),profiles:profiles(),fixtures:vec![],scenes:vec![],cues:vec![],on_air:vec![],programmer:Looks::new(),groups:vec![],pages:vec!["Main".into()],palettes:vec![],pixels:Pixels::default(),bpm:120.,fps:30,master:1.,exclusive:false,next_id:1,tracks:vec!["Main".into()]}}}
+impl Default for Show{fn default()->Self{Self{version:1,name:"Untitled show".into(),music:None,midi:vec![],stage:Stage::default(),profiles:profiles(),fixtures:vec![],scenes:vec![],cues:vec![],on_air:vec![],programmer:Looks::new(),groups:vec![],pages:vec!["Main".into()],palettes:vec![],presets:vec![],pixels:Pixels::default(),bpm:120.,fps:30,master:1.,exclusive:false,next_id:1,tracks:vec!["Main".into()]}}}
 impl Show{
     pub fn id(&mut self)->u32{let n=self.next_id;self.next_id+=1;n}
+    /// Gives every group a unique stable id. Older files have none.
+    pub fn ensure_group_ids(&mut self){
+        let mut seen=BTreeSet::new();
+        for i in 0..self.groups.len(){let id=self.groups[i].id;if id==0||!seen.insert(id){let n=self.id();self.groups[i].id=n;seen.insert(n);}}
+    }
+    /// Older "Group master" mappings stored the group's position; bind them to that group's id once.
+    pub fn migrate_midi_groups(&mut self){
+        for m in &mut self.midi{if m.target=="Group master"&&m.group==0{if let Some(g)=self.groups.get(m.scene as usize){m.group=g.id;}}}
+    }
     pub fn fixture(&self,id:u32)->Option<&Fixture>{self.fixtures.iter().find(|f|f.id==id)}
+    /// The single pyro/laser classification used by the lock (DMX, preview and triggers).
+    /// A fixture patched with a generic profile still counts when its own name says flame, laser and so on.
+    pub fn is_pyro(&self,f:&Fixture)->bool{hazard_text(&f.name)||self.profiles.get(f.profile).is_none_or(Profile::is_pyro)}
+    /// None for an ordinary light. A pyro/laser machine (effect kind or safety/arm channel) is held whole.
+    /// Any other flagged fixture (a light with a laser module, say) loses only the channels that can be
+    /// identified as hazards: laser-mode, a hazard label, or an unidentified channel of an unverified import.
+    /// If none can be identified, every channel except pan/tilt is held: a moving light never has its
+    /// position forced to zero.
+    pub fn pyro_mask(&self,f:&Fixture)->Option<PyroMask>{
+        if !self.is_pyro(f){return None}
+        let Some(p)=self.profiles.get(f.profile)else{return Some(PyroMask{whole:true,channels:(0..512).collect()})};
+        if p.pyro_whole(){return Some(PyroMask{whole:true,channels:(0..p.channels.len()).collect()})}
+        let motion=|i:usize|matches!(p.channels[i].as_str(),"pan"|"panFine"|"tilt"|"tiltFine");
+        let hazard:Vec<usize>=(0..p.channels.len()).filter(|&i|!motion(i)&&(p.channels[i]=="laserMode"
+            ||p.labels.get(i).is_some_and(|l|hazard_text(l))||p.unverified&&p.channels[i]=="unused")).collect();
+        // Every channel a hazard: it is a pyro/laser machine, so it is held (and dark in the preview) as a whole.
+        let lights=(0..p.channels.len()).filter(|&i|!motion(i)).count();
+        if !hazard.is_empty(){return Some(PyroMask{whole:hazard.len()==lights,channels:hazard})}
+        Some(PyroMask{whole:true,channels:(0..p.channels.len()).filter(|&i|!motion(i)).collect()})
+    }
     pub fn scene(&self,id:u32)->Option<&Scene>{self.scenes.iter().find(|s|s.id==id)}
+    pub fn preset(&self,id:u32)->Option<&Preset>{self.presets.iter().find(|p|p.id==id)}
+    pub fn resolve_presets(&self,fixture_id:u32,mut p:Program)->Program{
+        if let Some(pid)=p.preset_pos{
+            if let Some(pr)=self.preset(pid).and_then(|pr|pr.looks.get(&fixture_id).or(pr.universal.as_ref())){
+                p.pan=pr.pan;p.tilt=pr.tilt;
+            }
+        }
+        if let Some(pid)=p.preset_color{
+            if let Some(pr)=self.preset(pid).and_then(|pr|pr.looks.get(&fixture_id).or(pr.universal.as_ref())){
+                p.rgb=pr.rgb;p.white=pr.white;p.amber=pr.amber;p.uv=pr.uv;
+            }
+        }
+        if let Some(pid)=p.preset_beam{
+            if let Some(pr)=self.preset(pid).and_then(|pr|pr.looks.get(&fixture_id).or(pr.universal.as_ref())){
+                p.gobo=pr.gobo;p.gobo_rot=pr.gobo_rot;p.prism=pr.prism;p.prism_rot=pr.prism_rot;
+                p.prism_rays=pr.prism_rays;p.prism_spread=pr.prism_spread;p.prism_angle=pr.prism_angle;
+                p.frost=pr.frost;p.zoom=pr.zoom;p.focus=pr.focus;
+            }
+        }
+        p
+    }
     pub fn free_address(&self,universe:u16,profile:usize,count:usize)->Option<u16>{
         let span=self.profiles.get(profile)?.channels.len().checked_mul(count)?;if span==0||span>512{return None}
         (1..=(513-span) as u16).find(|&a|self.patch_ok(universe,a,span,None))
@@ -192,22 +305,52 @@ impl Show{
         self.stage.objects.push(crate::stage_tools::place(id,name,size,&self.stage,count));
         Some(id)
     }
-    pub fn remove_fixtures(&mut self,ids:&BTreeSet<u32>){self.fixtures.retain(|f|!ids.contains(&f.id));self.programmer.retain(|i,_|!ids.contains(i));for s in &mut self.scenes{s.looks.retain(|i,_|!ids.contains(i));for step in &mut s.chase.steps{step.looks.retain(|id,_|!ids.contains(id));}}for g in &mut self.groups{g.fixtures.retain(|i|!ids.contains(i))}}
+    pub fn remove_fixtures(&mut self,ids:&BTreeSet<u32>){self.fixtures.retain(|f|!ids.contains(&f.id));self.programmer.retain(|i,_|!ids.contains(i));for s in &mut self.scenes{s.looks.retain(|i,_|!ids.contains(i));for step in &mut s.chase.steps{step.looks.retain(|id,_|!ids.contains(id));}}for pr in &mut self.presets{pr.looks.retain(|i,_|!ids.contains(i));}for g in &mut self.groups{g.fixtures.retain(|i|!ids.contains(i))}}
+    #[cfg_attr(not(test),allow(dead_code))]
     pub fn resolved(&self,active:&[u32],time:f32,beat:f32,starts:&BTreeMap<u32,(f32,f32)>)->Looks{
+        self.resolved_with(active,time,beat,starts,true)
+    }
+    pub fn resolved_scenes_only(&self,active:&[u32],time:f32,beat:f32,starts:&BTreeMap<u32,(f32,f32)>)->Looks{
+        self.resolved_with(active,time,beat,starts,false)
+    }
+    fn resolved_with(&self,active:&[u32],time:f32,beat:f32,starts:&BTreeMap<u32,(f32,f32)>,include_programmer:bool)->Looks{
         let mut states:Looks=self.fixtures.iter().map(|f|(f.id,f.home)).collect();
-        for id in active{if let Some(s)=self.scene(*id){
-            let (start,first_beat)=starts.get(id).copied().unwrap_or_default();
+        let mut touched=BTreeSet::new();
+        for sid in active{if let Some(s)=self.scene(*sid){
+            let (start,first_beat)=starts.get(sid).copied().unwrap_or_default();
             let chase=s.chase.blend(time-start,beat-first_beat).map(|(a,b,t)|crate::playback::faded(a,b,t));
-            for (&id,&look) in chase.as_ref().unwrap_or(&s.looks){states.insert(id,Program{dim:look.dim*s.level,..look});}
+            for (&id,&raw_look) in chase.as_ref().unwrap_or(&s.looks){
+                let look=self.resolve_presets(id,raw_look);
+                let scaled=Program{dim:look.dim*s.level,..look};
+                if self.exclusive || !touched.contains(&id) || s.merge==MergeMode::Ltp {
+                    states.insert(id,scaled);
+                    touched.insert(id);
+                } else if s.merge==MergeMode::Htp {
+                    if let Some(cur)=states.get_mut(&id){
+                        let htp_dim=cur.dim.max(scaled.dim);
+                        if s.level>0.001 { *cur=Program{dim:htp_dim,..scaled}; }
+                        else { cur.dim=htp_dim; }
+                    } else {
+                        states.insert(id,scaled);
+                    }
+                } else if let Some(cur)=states.get_mut(&id){
+                    *cur=cur.blend(look,s.level.clamp(0.,1.));
+                }
+            }
         }}
-        states.extend(&self.programmer);states
+        if include_programmer{
+            for (&id,&p) in &self.programmer{
+                states.insert(id,self.resolve_presets(id,p));
+            }
+        }
+        states
     }
     pub fn demo()->Self{
         let mut s=Self{name:"Nightfall".into(),stage:Stage{width:14.,depth:9.,rig:6.5,haze:0.6,..Default::default()},exclusive:true,..Default::default()};
         let beam=crate::optics::templates().into_iter().map(|(_,p)|p).find(|p|p.name.starts_with("Moving beam 7R")).expect("beam model");
         s.profiles.push(beam);let beam=s.profiles.len()-1;
         for (profile,name,u,a,n) in [(0,"Moving wash",1,1,6),(1,"Front wash",1,101,8),(2,"Backlight",2,1,6),(beam,"Beam",2,101,4)]{
-            let ids=s.patch(profile,name,u,a,n,false).unwrap();s.groups.push(Group{name:name.into(),fixtures:ids});
+            let ids=s.patch(profile,name,u,a,n,false).unwrap();s.groups.push(Group{name:name.into(),fixtures:ids,..Default::default()});
         }
         let cyan=[72,230,238];let orchid=[193,90,254];
         for (i,f) in s.fixtures.iter_mut().enumerate(){
@@ -234,8 +377,8 @@ impl Show{
         for (j,name) in names.iter().enumerate(){
             let id=s.id();let looks=s.fixtures.iter().enumerate().map(|(i,f)|{let mut p=f.home;if j>0{p.rgb=colors[j];p.dim=if i<14{0.9}else{0.6};match j{3=>p.set_fx(3),4=>{p.set_fx(6);p.spread=1.},5=>p.set_fx(8),_=>{}}
                 if f.profile==beam{p.dim=0.85;if j%2==1{p.gobo=28;p.prism=0;}}} (f.id,p)}).collect();
-            s.scenes.push(Scene{id,name:(*name).into(),color:colors[j],page:0,flash:j==7,fade:0.6,looks,level:1.,chase:Default::default()});
-            if j<6{s.cues.push(Cue{scene:id,name:(*name).into(),at:(j*5) as f32,fade:0.6,hold:5.,follow:false,track:0,timed:true,action:CueAction::Look})}
+            s.scenes.push(Scene{id,name:(*name).into(),color:colors[j],page:0,flash:j==7,fade:0.6,looks,level:1.,chase:Default::default(),merge:MergeMode::Ltp});
+            if j<6{s.cues.push(Cue{scene:id,name:(*name).into(),at:(j*5) as f32,fade:0.6,hold:5.,follow:false,track:0,timed:true,action:CueAction::Look,..Default::default()})}
         }
         s.on_air.push(s.scenes[0].id);for f in &mut s.fixtures{f.home.dim=0.;}s
     }
@@ -256,13 +399,38 @@ pub fn direction(f:&Fixture,p:Program)->V{
 }
 pub fn hsv(h:f32)->[u8;3]{let x=h.rem_euclid(1.)*6.;let i=x.floor() as usize;let f=x-i as f32;let a=(f*255.) as u8;[[255,a,0],[255-a,255,0],[0,255,a],[0,255-a,255],[a,0,255],[255,0,255-a]][i%6]}
 pub fn evaluate(mut p:Program,slot:usize,count:usize,beats:f32,show:&Show,fixture:&Fixture)->Program{
-    let position=p.fx_slot.unwrap_or(slot as f32/count.max(1) as f32);
-    let f=(beats/p.beats.max(0.0625)-p.spread*position).rem_euclid(1.);let phase=f*TAU;let s=p.size;match p.fx{
-        1=>{p.pan+=phase.sin()*65.*s;p.tilt+=phase.cos()*36.*s},2=>{p.pan+=phase.sin()*65.*s;p.tilt+=(phase*2.).sin()*36.*s},
-        3=>p.pan+=phase.sin()*80.*s,4=>p.tilt+=phase.sin()*50.*s,5=>p.pan+=(slot as f32/count.max(1) as f32-0.5)*phase.sin()*140.*s,
-        6=>p.rgb=hsv(f),7=>p.rgb=hsv(f*0.22+0.43),8=>p.dim*=if f<0.25{1.}else{1.-s},
-        9=>p.dim*=1.-s+s*(0.5+0.5*phase.cos()),10=>p.dim*=1.-s+s*(1.-f).powi(3),11=>p.dim*=if f<0.35{1.}else{0.},
-        12..=15=>p.rgb=show.pixels.sample(p.fx-12,fixture.pos.x/show.stage.width+0.5,fixture.pos.z/show.stage.depth+0.5,beats),_=>{}}
+    if let Some(m)=p.matricks{
+        let blocks=(m.blocks as usize).max(1);
+        let eff_count=count.div_ceil(blocks).max(1);
+        let eff_slot=slot/blocks;
+        let group_count=if m.groups>=2{(m.groups as usize).min(eff_count)}else{eff_count};
+        let g_slot=eff_slot%group_count;
+        let (pos_norm,mirror_sign)=if m.wings>=2{
+            let half=group_count as f32*0.5;
+            let dist=(g_slot as f32+0.5-half).abs()/half.max(0.5);
+            let sign=if (g_slot as f32+0.5)>=half{-1.}else{1.};
+            (dist*0.5,sign)
+        }else{(g_slot as f32/group_count.max(1) as f32,1.)};
+        let position=p.fx_slot.unwrap_or(pos_norm);
+        let f=(beats/p.beats.max(0.0625)-p.spread*position+m.phase/360.).rem_euclid(1.);
+        let wave=match m.form{1=>1.-4.*(f-0.5).abs(),2=>if f<0.5{1.}else{-1.},3=>2.*f-1.,4=>1.-2.*f,_=>(f*TAU).sin()};
+        let cos_wave=((f+0.25).rem_euclid(1.)*TAU).sin();
+        let s=p.size;
+        match p.fx{
+            1=>{p.pan+=wave*65.*s*mirror_sign;p.tilt+=cos_wave*36.*s},2=>{p.pan+=wave*65.*s*mirror_sign;p.tilt+=((f*2.).rem_euclid(1.)*TAU).sin()*36.*s},
+            3=>p.pan+=wave*80.*s*mirror_sign,4=>p.tilt+=wave*50.*s,5=>p.pan+=(g_slot as f32/group_count.max(1) as f32-0.5)*wave*140.*s,
+            6=>p.rgb=hsv(f),7=>p.rgb=hsv(f*0.22+0.43),8=>p.dim*=if f<0.25{1.}else{1.-s},
+            9=>p.dim*=1.-s+s*(0.5+0.5*wave),10=>p.dim*=1.-s+s*(1.-f).powi(3),11=>p.dim*=if f<0.35{1.}else{0.},
+            12..=15=>p.rgb=show.pixels.sample(p.fx-12,fixture.pos.x/show.stage.width+0.5,fixture.pos.z/show.stage.depth+0.5,beats),_=>{}}
+    }else{
+        let position=p.fx_slot.unwrap_or(slot as f32/count.max(1) as f32);
+        let f=(beats/p.beats.max(0.0625)-p.spread*position).rem_euclid(1.);let phase=f*TAU;let s=p.size;match p.fx{
+            1=>{p.pan+=phase.sin()*65.*s;p.tilt+=phase.cos()*36.*s},2=>{p.pan+=phase.sin()*65.*s;p.tilt+=(phase*2.).sin()*36.*s},
+            3=>p.pan+=phase.sin()*80.*s,4=>p.tilt+=phase.sin()*50.*s,5=>p.pan+=(slot as f32/count.max(1) as f32-0.5)*phase.sin()*140.*s,
+            6=>p.rgb=hsv(f),7=>p.rgb=hsv(f*0.22+0.43),8=>p.dim*=if f<0.25{1.}else{1.-s},
+            9=>p.dim*=1.-s+s*(0.5+0.5*phase.cos()),10=>p.dim*=1.-s+s*(1.-f).powi(3),11=>p.dim*=if f<0.35{1.}else{0.},
+            12..=15=>p.rgb=show.pixels.sample(p.fx-12,fixture.pos.x/show.stage.width+0.5,fixture.pos.z/show.stage.depth+0.5,beats),_=>{}}
+    }
     if let Some(saw)=p.tilt_saw{
         let phase=(beats/saw.beats.max(0.0625)-saw.phase).rem_euclid(1.);
         let range=show.profiles[fixture.profile].tilt;

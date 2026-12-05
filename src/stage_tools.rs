@@ -26,6 +26,296 @@ impl Artwork {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Content { #[default] Animated, Solid, Image, Off }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum LedShape {
+    #[default]
+    Rectangle,
+    Diamond,
+    Triangle,
+    TriangleDown,
+    Hexagon,
+    Circle,
+    Arch,
+    Chevron,
+    Trapezoid,
+}
+
+impl LedShape {
+    pub const ALL: [Self; 9] = [
+        Self::Rectangle,
+        Self::Diamond,
+        Self::Triangle,
+        Self::TriangleDown,
+        Self::Hexagon,
+        Self::Circle,
+        Self::Arch,
+        Self::Chevron,
+        Self::Trapezoid,
+    ];
+
+    pub fn is_rectangle(&self) -> bool {
+        *self == Self::Rectangle
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Rectangle => "Rectangle",
+            Self::Diamond => "Diamond",
+            Self::Triangle => "Triangle",
+            Self::TriangleDown => "Triangle ↓",
+            Self::Hexagon => "Hexagon",
+            Self::Circle => "Circle",
+            Self::Arch => "Arch",
+            Self::Chevron => "Chevron",
+            Self::Trapezoid => "Trapezoid",
+        }
+    }
+
+    /// Strictly counter-clockwise normalized outline vertices in `[-0.5, 0.5] × [-0.5, 0.5]`.
+    pub fn outline(self) -> Vec<[f32; 2]> {
+        match self {
+            Self::Rectangle => vec![[-0.5, -0.5], [0.5, -0.5], [0.5, 0.5], [-0.5, 0.5]],
+            Self::Diamond => vec![[0.0, -0.5], [0.5, 0.0], [0.0, 0.5], [-0.5, 0.0]],
+            Self::Triangle => vec![[-0.5, -0.5], [0.5, -0.5], [0.0, 0.5]],
+            Self::TriangleDown => vec![[0.0, -0.5], [0.5, 0.5], [-0.5, 0.5]],
+            Self::Hexagon => vec![[0.0, -0.5], [0.5, -0.25], [0.5, 0.25], [0.0, 0.5], [-0.5, 0.25], [-0.5, -0.25]],
+            Self::Circle => (0..24).map(|i| {
+                let a = i as f32 * std::f32::consts::TAU / 24.0;
+                [0.5 * a.cos(), 0.5 * a.sin()]
+            }).collect(),
+            Self::Arch => {
+                let mut pts = vec![[-0.5, -0.5], [0.5, -0.5]];
+                for k in 0..=16 {
+                    let a = k as f32 * std::f32::consts::PI / 16.0;
+                    pts.push([0.5 * a.cos(), 0.5 * a.sin()]);
+                }
+                pts
+            }
+            Self::Chevron => vec![[-0.5, -0.5], [0.0, -0.08], [0.5, -0.5], [0.5, -0.02], [0.0, 0.5], [-0.5, -0.02]],
+            Self::Trapezoid => vec![[-0.32, -0.5], [0.32, -0.5], [0.5, 0.5], [-0.5, 0.5]],
+        }
+    }
+
+    /// CCW triangle indices referencing `self.outline()`.
+    pub fn triangles(self) -> Vec<[usize; 3]> {
+        match self {
+            Self::Chevron => vec![[0, 1, 4], [0, 4, 5], [1, 2, 3], [1, 3, 4]],
+            _ => {
+                let n = self.outline().len();
+                (1..n.saturating_sub(1)).map(|i| [0, i, i + 1]).collect()
+            }
+        }
+    }
+
+    /// UV triangle vertices (`[u, v]` in `[0, 1] × [0, 1]`, top-left origin) for GPU & WebGL rendering.
+    pub fn uv_triangles(self) -> Vec<[f32; 2]> {
+        let pts = self.outline();
+        let tris = self.triangles();
+        let mut out = Vec::with_capacity(tris.len() * 3);
+        for [a, b, c] in tris {
+            for i in [a, b, c] {
+                let [px, py] = pts[i];
+                out.push([px + 0.5, 0.5 - py]);
+            }
+        }
+        out
+    }
+
+    pub fn contains_uv(self, u: f32, v: f32) -> bool {
+        if self == Self::Rectangle {
+            return (0.0..=1.0).contains(&u) && (0.0..=1.0).contains(&v);
+        }
+        let px = u - 0.5;
+        let py = 0.5 - v;
+        let pts = self.outline();
+        let edge = |a: [f32; 2], b: [f32; 2]| (b[0] - a[0]) * (py - a[1]) - (b[1] - a[1]) * (px - a[0]);
+        self.triangles().into_iter().any(|[i0, i1, i2]| {
+            let (a, b, c) = (pts[i0], pts[i1], pts[i2]);
+            edge(a, b) >= -1e-5 && edge(b, c) >= -1e-5 && edge(c, a) >= -1e-5
+        })
+    }
+
+    pub fn clip_vertical(self, x: f32) -> Vec<(f32, f32)> {
+        let pts = self.outline();
+        let n = pts.len();
+        let mut ys = Vec::new();
+        for i in 0..n {
+            let a = pts[i];
+            let b = pts[(i + 1) % n];
+            if (a[0] <= x && b[0] > x) || (b[0] <= x && a[0] > x) {
+                let t = (x - a[0]) / (b[0] - a[0]);
+                ys.push(a[1] + t * (b[1] - a[1]));
+            }
+        }
+        ys.sort_by(f32::total_cmp);
+        ys.chunks_exact(2).map(|c| (c[0], c[1])).collect()
+    }
+
+    pub fn clip_horizontal(self, y: f32) -> Vec<(f32, f32)> {
+        let pts = self.outline();
+        let n = pts.len();
+        let mut xs = Vec::new();
+        for i in 0..n {
+            let a = pts[i];
+            let b = pts[(i + 1) % n];
+            if (a[1] <= y && b[1] > y) || (b[1] <= y && a[1] > y) {
+                let t = (y - a[1]) / (b[1] - a[1]);
+                xs.push(a[0] + t * (b[0] - a[0]));
+            }
+        }
+        xs.sort_by(f32::total_cmp);
+        xs.chunks_exact(2).map(|c| (c[0], c[1])).collect()
+    }
+
+    pub fn area_fraction(self) -> f32 {
+        let pts = self.outline();
+        let n = pts.len();
+        let mut sum = 0.0_f32;
+        for i in 0..n {
+            let a = pts[i];
+            let b = pts[(i + 1) % n];
+            sum += a[0] * b[1] - b[0] * a[1];
+        }
+        (sum * 0.5).abs()
+    }
+
+    pub fn paint_glyph(self, p: &eframe::egui::Painter, r: eframe::egui::Rect, col: eframe::egui::Color32) {
+        let side = r.width().min(r.height()) * 0.92;
+        let map = |[px, py]: [f32; 2]| eframe::egui::pos2(r.center().x + px * side, r.center().y - py * side);
+        let pts: Vec<_> = self.outline().into_iter().map(map).collect();
+        let fill = col.gamma_multiply(0.28);
+        for [a, b, c] in self.triangles() {
+            p.add(eframe::egui::Shape::convex_polygon(vec![pts[a], pts[b], pts[c]], fill, eframe::egui::Stroke::NONE));
+        }
+        if !pts.is_empty() {
+            let mut closed = pts.clone();
+            closed.push(pts[0]);
+            p.add(eframe::egui::Shape::line(closed, eframe::egui::Stroke::new(1.5_f32, col)));
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum LedLayoutPreset {
+    DiamondCenter,
+    TrianglePrism,
+    HexHoneycomb,
+    CurvedArena,
+    MainAndWings,
+    EdmChevrons,
+    PortalCircle,
+    VerticalTotems,
+}
+
+impl LedLayoutPreset {
+    pub const ALL: [Self; 8] = [
+        Self::DiamondCenter,
+        Self::TrianglePrism,
+        Self::HexHoneycomb,
+        Self::CurvedArena,
+        Self::MainAndWings,
+        Self::EdmChevrons,
+        Self::PortalCircle,
+        Self::VerticalTotems,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::DiamondCenter => "Diamond Center",
+            Self::TrianglePrism => "Triangle Prism",
+            Self::HexHoneycomb => "Hex Honeycomb",
+            Self::CurvedArena => "Curved Arena",
+            Self::MainAndWings => "Arch + Wings",
+            Self::EdmChevrons => "EDM Chevrons",
+            Self::PortalCircle => "Portal + Floor",
+            Self::VerticalTotems => "Vertical Totems",
+        }
+    }
+
+    pub fn tip(self) -> &'static str {
+        match self {
+            Self::DiamondCenter => "Large center diamond LED flanked by angled diamond wings",
+            Self::TrianglePrism => "Center upright triangle LED with inverted triangle wings",
+            Self::HexHoneycomb => "Five interlocking hexagon LED panels across the upstage wall",
+            Self::CurvedArena => "Five curved concave arena LED walls wrapping the stage",
+            Self::MainAndWings => "Central arched LED wall with angled portrait side IMAG wings",
+            Self::EdmChevrons => "Center diamond LED framed by paired angled chevron wings",
+            Self::PortalCircle => "Circular centerpiece wall, trapezoid wings, and circular LED floor",
+            Self::VerticalTotems => "Five staggered vertical LED totem columns",
+        }
+    }
+
+    pub fn paint_glyph(self, p: &eframe::egui::Painter, r: eframe::egui::Rect, col: eframe::egui::Color32) {
+        use eframe::egui::{pos2, vec2, Rect, Shape, Stroke};
+        let fill = col.gamma_multiply(0.24);
+        let st = Stroke::new(1.25_f32, col);
+        let cx = r.center().x;
+        let cy = r.center().y;
+        let w = r.width().min(r.height() * 1.9);
+        let h = r.height().min(w * 0.65);
+        let draw_shape = |shape: LedShape, ox: f32, oy: f32, sx: f32, sy: f32| {
+            let pts: Vec<_> = shape.outline().into_iter().map(|[x, y]| {
+                pos2(cx + ox * w + x * sx * w, cy - oy * h - y * sy * h)
+            }).collect();
+            for [a, b, c] in shape.triangles() {
+                p.add(Shape::convex_polygon(vec![pts[a], pts[b], pts[c]], fill, Stroke::NONE));
+            }
+            if !pts.is_empty() {
+                let mut closed = pts;
+                closed.push(closed[0]);
+                p.add(Shape::line(closed, st));
+            }
+        };
+        match self {
+            Self::DiamondCenter => {
+                draw_shape(LedShape::Diamond, -0.29, 0.0, 0.22, 0.56);
+                draw_shape(LedShape::Diamond, 0.0, 0.0, 0.34, 0.84);
+                draw_shape(LedShape::Diamond, 0.29, 0.0, 0.22, 0.56);
+            }
+            Self::TrianglePrism => {
+                draw_shape(LedShape::TriangleDown, -0.29, 0.02, 0.24, 0.62);
+                draw_shape(LedShape::Triangle, 0.0, 0.0, 0.36, 0.82);
+                draw_shape(LedShape::TriangleDown, 0.29, 0.02, 0.24, 0.62);
+            }
+            Self::HexHoneycomb => {
+                for (ox, oy) in [(0.0, 0.0), (-0.19, 0.16), (0.19, 0.16), (-0.34, -0.14), (0.34, -0.14)] {
+                    draw_shape(LedShape::Hexagon, ox, oy, 0.20, 0.44);
+                }
+            }
+            Self::CurvedArena => {
+                for (ox, oy, sy) in [(-0.34, -0.06, 0.68), (-0.17, 0.0, 0.72), (0.0, 0.03, 0.76), (0.17, 0.0, 0.72), (0.34, -0.06, 0.68)] {
+                    draw_shape(LedShape::Rectangle, ox, oy, 0.14, sy);
+                }
+            }
+            Self::MainAndWings => {
+                draw_shape(LedShape::Rectangle, -0.32, 0.0, 0.16, 0.72);
+                draw_shape(LedShape::Arch, 0.0, 0.0, 0.38, 0.82);
+                draw_shape(LedShape::Rectangle, 0.32, 0.0, 0.16, 0.72);
+            }
+            Self::EdmChevrons => {
+                draw_shape(LedShape::Chevron, -0.35, -0.04, 0.18, 0.58);
+                draw_shape(LedShape::Chevron, -0.20, 0.02, 0.20, 0.68);
+                draw_shape(LedShape::Diamond, 0.0, 0.02, 0.24, 0.72);
+                draw_shape(LedShape::Chevron, 0.20, 0.02, 0.20, 0.68);
+                draw_shape(LedShape::Chevron, 0.35, -0.04, 0.18, 0.58);
+            }
+            Self::PortalCircle => {
+                draw_shape(LedShape::Trapezoid, -0.30, 0.06, 0.20, 0.58);
+                draw_shape(LedShape::Circle, 0.0, 0.10, 0.30, 0.68);
+                draw_shape(LedShape::Trapezoid, 0.30, 0.06, 0.20, 0.58);
+                let disc = Rect::from_center_size(pos2(cx, cy + h * 0.36), vec2(w * 0.36, h * 0.18));
+                p.rect_filled(disc, 6, fill);
+                p.rect_stroke(disc, 6, st, eframe::egui::StrokeKind::Inside);
+            }
+            Self::VerticalTotems => {
+                for (ox, sy) in [(-0.34, 0.52), (-0.17, 0.68), (0.0, 0.84), (0.17, 0.68), (0.34, 0.52)] {
+                    draw_shape(LedShape::Rectangle, ox, 0.0, 0.11, sy);
+                }
+            }
+        }
+    }
+}
+
 pub const CABINETS:[(&str,V);5]=[("500 × 500",v(0.5,0.5,0.08)),("500 × 1000",v(0.5,1.,0.08)),("960 × 960",v(0.96,0.96,0.12)),("640 × 480",v(0.64,0.48,0.09)),("600 × 337.5",v(0.6,0.3375,0.07))];
 pub const PITCHES:[f32;9]=[1.9,2.6,2.9,3.9,4.8,5.9,6.6,8.,10.];
 #[derive(Clone,Copy,Debug,PartialEq,Serialize,Deserialize)]
@@ -46,11 +336,12 @@ pub struct Finish {
     pub rails:usize, pub handrail:bool, pub round:bool,
     pub audience:u16, pub modules:u8, pub splay:f32,
     #[serde(skip_serializing_if="Option::is_none")]pub led:Option<LedGrid>,
+    #[serde(default,skip_serializing_if="LedShape::is_rectangle")]pub led_shape:LedShape,
     #[serde(skip_serializing_if="Option::is_none")]
     pub artwork: Option<Arc<Artwork>>,
 }
 impl Default for Finish {
-    fn default() -> Self { Self { content: Content::Animated, brightness: 1., locked: false, doorway: false, rails:4, handrail:false, round:false, audience:36, modules:5, splay:0., led:None, artwork: None } }
+    fn default() -> Self { Self { content: Content::Animated, brightness: 1., locked: false, doorway: false, rails:4, handrail:false, round:false, audience:36, modules:5, splay:0., led:None, led_shape:LedShape::Rectangle, artwork: None } }
 }
 impl Finish {
     pub fn valid(&self) -> bool {
@@ -104,7 +395,7 @@ pub fn place(id: u32, kind: &str, mut size: V, s: &Stage, count: usize) -> Objec
         "Wall" | "Roof" | "Floor plan" | "Dance floor" => [180, 185, 198],
         "Garden" => [52, 101, 76], "Pool" => [45, 113, 160], _ => [64, 70, 86],
     };
-    Object { id, kind: kind.into(), name: kind.into(), pos, size, rot: V::default(), color, triangles: vec![], surface: Finish::default() }
+    Object { id, kind: kind.into(), name: kind.into(), pos, size, rot: V::default(), color, triangles: Arc::default(), surface: Finish::default() }
 }
 
 pub fn step_count(height: f32) -> usize { ((height / 0.18 - 0.001).ceil() as usize).clamp(1, 150) }
@@ -133,13 +424,177 @@ impl Show {
         }
         Ok(first)
     }
+
+    pub fn add_led_layout(&mut self, layout: LedLayoutPreset, replace_existing: bool) -> Result<Vec<u32>, String> {
+        let w = self.stage.width;
+        let d = self.stage.depth;
+        let deck = self.stage.height;
+        let rig = self.stage.rig;
+        let avail_h = (rig - deck).max(2.5);
+        let upstage_z = -d * 0.5 + 0.55;
+        let mid_y = deck + avail_h * 0.52;
+
+        type Spec = (bool, &'static str, V, V, V, [u8; 3], LedShape);
+        let cyan = [86, 200, 245];
+        let amber = [245, 165, 36];
+        let indigo = [110, 92, 235];
+        let rose = [240, 95, 190];
+
+        let specs: Vec<Spec> = match layout {
+            LedLayoutPreset::DiamondCenter => vec![
+                (false, "Center Diamond LED", v(0., mid_y, upstage_z), v(w * 0.36, avail_h * 0.76, 0.12), V::default(), amber, LedShape::Diamond),
+                (false, "Wing Diamond LED L", v(-w * 0.31, mid_y, upstage_z + 0.45), v(w * 0.24, avail_h * 0.52, 0.10), v(0., 16., 0.), cyan, LedShape::Diamond),
+                (false, "Wing Diamond LED R", v(w * 0.31, mid_y, upstage_z + 0.45), v(w * 0.24, avail_h * 0.52, 0.10), v(0., -16., 0.), cyan, LedShape::Diamond),
+            ],
+            LedLayoutPreset::TrianglePrism => vec![
+                (false, "Center Prism LED", v(0., mid_y, upstage_z), v(w * 0.38, avail_h * 0.74, 0.12), V::default(), cyan, LedShape::Triangle),
+                (false, "Wing Prism LED L", v(-w * 0.30, mid_y + avail_h * 0.04, upstage_z + 0.4), v(w * 0.26, avail_h * 0.56, 0.10), v(0., 14., 0.), indigo, LedShape::TriangleDown),
+                (false, "Wing Prism LED R", v(w * 0.30, mid_y + avail_h * 0.04, upstage_z + 0.4), v(w * 0.26, avail_h * 0.56, 0.10), v(0., -14., 0.), indigo, LedShape::TriangleDown),
+            ],
+            LedLayoutPreset::HexHoneycomb => {
+                let hex_sz = v(w * 0.20, avail_h * 0.42, 0.10);
+                vec![
+                    (false, "Hex Center LED", v(0., mid_y, upstage_z), hex_sz, V::default(), amber, LedShape::Hexagon),
+                    (false, "Hex Upper L", v(-w * 0.22, mid_y + avail_h * 0.16, upstage_z + 0.18), hex_sz, v(0., 8., 0.), cyan, LedShape::Hexagon),
+                    (false, "Hex Upper R", v(w * 0.22, mid_y + avail_h * 0.16, upstage_z + 0.18), hex_sz, v(0., -8., 0.), cyan, LedShape::Hexagon),
+                    (false, "Hex Outer L", v(-w * 0.35, mid_y - avail_h * 0.10, upstage_z + 0.48), hex_sz, v(0., 18., 0.), indigo, LedShape::Hexagon),
+                    (false, "Hex Outer R", v(w * 0.35, mid_y - avail_h * 0.10, upstage_z + 0.48), hex_sz, v(0., -18., 0.), indigo, LedShape::Hexagon),
+                ]
+            }
+            LedLayoutPreset::CurvedArena => {
+                [-30.0_f32, -15., 0., 15., 30.].into_iter().enumerate().map(|(i, deg)| {
+                    let frac = (i as f32 - 2.0) / 2.0;
+                    let col = if i == 2 { amber } else { cyan };
+                    (
+                        false,
+                        match i { 0 => "Arena LED Far L", 1 => "Arena LED Inner L", 2 => "Arena LED Center", 3 => "Arena LED Inner R", _ => "Arena LED Far R" },
+                        v(frac * w * 0.38, mid_y, upstage_z + frac * frac * 0.85),
+                        v(w * 0.17, avail_h * 0.72, 0.10),
+                        v(0., -deg, 0.),
+                        col,
+                        LedShape::Rectangle,
+                    )
+                }).collect()
+            }
+            LedLayoutPreset::MainAndWings => vec![
+                (false, "Main Arch LED", v(0., mid_y, upstage_z), v(w * 0.46, avail_h * 0.78, 0.12), V::default(), indigo, LedShape::Arch),
+                (false, "IMAG Wing L", v(-w * 0.35, mid_y, upstage_z + 0.65), v(w * 0.18, avail_h * 0.66, 0.10), v(0., 20., 0.), cyan, LedShape::Rectangle),
+                (false, "IMAG Wing R", v(w * 0.35, mid_y, upstage_z + 0.65), v(w * 0.18, avail_h * 0.66, 0.10), v(0., -20., 0.), cyan, LedShape::Rectangle),
+            ],
+            LedLayoutPreset::EdmChevrons => vec![
+                (false, "EDM Center Diamond", v(0., mid_y, upstage_z), v(w * 0.28, avail_h * 0.62, 0.12), V::default(), rose, LedShape::Diamond),
+                (false, "EDM Chevron Inner L", v(-w * 0.22, mid_y, upstage_z + 0.25), v(w * 0.20, avail_h * 0.60, 0.10), v(0., 12., 0.), cyan, LedShape::Chevron),
+                (false, "EDM Chevron Inner R", v(w * 0.22, mid_y, upstage_z + 0.25), v(w * 0.20, avail_h * 0.60, 0.10), v(0., -12., 0.), cyan, LedShape::Chevron),
+                (false, "EDM Chevron Outer L", v(-w * 0.38, mid_y - avail_h * 0.05, upstage_z + 0.60), v(w * 0.18, avail_h * 0.52, 0.10), v(0., 24., 0.), amber, LedShape::Chevron),
+                (false, "EDM Chevron Outer R", v(w * 0.38, mid_y - avail_h * 0.05, upstage_z + 0.60), v(w * 0.18, avail_h * 0.52, 0.10), v(0., -24., 0.), amber, LedShape::Chevron),
+            ],
+            LedLayoutPreset::PortalCircle => {
+                let disc = (avail_h * 0.76).min(w * 0.42);
+                vec![
+                    (false, "Portal Circle LED", v(0., mid_y + avail_h * 0.04, upstage_z), v(disc, disc, 0.12), V::default(), cyan, LedShape::Circle),
+                    (false, "Portal Wing L", v(-w * 0.33, mid_y, upstage_z + 0.45), v(w * 0.22, avail_h * 0.62, 0.10), v(0., 16., 0.), indigo, LedShape::Trapezoid),
+                    (false, "Portal Wing R", v(w * 0.33, mid_y, upstage_z + 0.45), v(w * 0.22, avail_h * 0.62, 0.10), v(0., -16., 0.), indigo, LedShape::Trapezoid),
+                    (true, "Portal Floor Disc", v(0., deck + 0.03, 0.15 * d), v(w * 0.34, 0.06, d * 0.44), V::default(), amber, LedShape::Circle),
+                ]
+            }
+            LedLayoutPreset::VerticalTotems => {
+                [(-0.39_f32, 0.52_f32), (-0.20, 0.66), (0.0, 0.80), (0.20, 0.66), (0.39, 0.52)]
+                    .into_iter()
+                    .enumerate()
+                    .map(|(i, (xf, hf))| (
+                        false,
+                        match i { 0 => "Totem LED 1", 1 => "Totem LED 2", 2 => "Totem LED 3", 3 => "Totem LED 4", _ => "Totem LED 5" },
+                        v(xf * w, deck + avail_h * hf * 0.5 + 0.15, upstage_z + (xf.abs() * 0.8)),
+                        v(w * 0.11, avail_h * hf, 0.10),
+                        v(0., -xf * 24., 0.),
+                        if i == 2 { amber } else { cyan },
+                        LedShape::Rectangle,
+                    ))
+                    .collect()
+            }
+        };
+
+        let kept = if replace_existing {
+            self.stage.objects.iter().filter(|o| !matches!(o.kind.as_str(), "LED wall" | "LED floor")).count()
+        } else {
+            self.stage.objects.len()
+        };
+        if kept + specs.len() > 300 {
+            return Err("Adding that LED layout exceeds the 300 scenery object limit.".into());
+        }
+        if replace_existing {
+            self.stage.objects.retain(|o| !matches!(o.kind.as_str(), "LED wall" | "LED floor"));
+        }
+
+        let mut ids = Vec::with_capacity(specs.len());
+        for (floor, name, pos, size, rot, color, shape) in specs {
+            let id = self.id();
+            let kind = if floor { "LED floor" } else { "LED wall" };
+            let clamped = v(size.x.max(0.1), size.y.max(0.02), size.z.max(0.04));
+            let mut obj = place(id, kind, clamped, &self.stage, 0);
+            obj.name = name.into();
+            obj.pos = pos;
+            obj.size = clamped;
+            obj.rot = rot;
+            obj.color = color;
+            obj.surface.led_shape = shape;
+            self.stage.objects.push(obj);
+            ids.push(id);
+        }
+        Ok(ids)
+    }
 }
 
-use crate::{desk::{Desk, FileAction}, style::{primary, small}};
+use crate::{desk::{Desk, FileAction}, style::{primary, small}, ui_kit};
 use eframe::egui::{self, RichText, ScrollArea, Window};
 
 impl Desk {
+    pub fn led_layout_picker(&mut self, ui: &mut egui::Ui) {
+        ui_kit::switch(ui, &mut self.led_layout_replace, "Replace existing LEDs");
+        ui.add_space(4.);
+        let avail = ui.available_width().max(150.0);
+        let cols = if avail >= 175.0 { 2 } else { 1 };
+        let gap = 4.0_f32;
+        let tile_w = ((avail - gap * (cols - 1) as f32) / cols as f32).max(82.0);
+        let tile_size = egui::vec2(tile_w, 48.0);
+        let mut chosen = None;
+        for row in LedLayoutPreset::ALL.chunks(cols) {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = gap;
+                for &layout in row {
+                    if ui_kit::glyph_tile(ui, tile_size, layout.label(), false, layout.tip(), |p, r, c| layout.paint_glyph(p, r, c)).clicked() {
+                        chosen = Some(layout);
+                    }
+                }
+            });
+            ui.add_space(gap);
+        }
+        if let Some(layout) = chosen {
+            match self.show.add_led_layout(layout, self.led_layout_replace) {
+                Ok(ids) => {
+                    if let Some(&first) = ids.first() {
+                        self.select(first, false);
+                    }
+                    self.geometry_revision = self.geometry_revision.wrapping_add(1);
+                    self.force_redraw = true;
+                    self.led_layout_open = false;
+                    self.notify(format!("Added {} ({} LED panels).", layout.label(), ids.len()), false);
+                }
+                Err(e) => self.notify(e, true),
+            }
+        }
+    }
+
     pub fn stage_dialogs(&mut self, ctx: &egui::Context) {
+        if self.led_layout_open {
+            let mut open = true;
+            Window::new("LED stage layouts").open(&mut open).collapsible(false).default_width(360.).show(ctx, |ui| {
+                small(ui, "Insert pre-arranged shaped LED screens scaled to your stage.");
+                ui.add_space(4.);
+                self.led_layout_picker(ui);
+            });
+            self.led_layout_open &= open;
+        }
         if self.hall_open {
             let mut open=true;
             Window::new("Build a venue").open(&mut open).collapsible(false).show(ctx, |ui| {
@@ -202,7 +657,7 @@ impl Desk {
                             let text=ui.visuals().text_color();
                             ScrollArea::vertical().id_salt("library_modes").max_height(body_h-60.).auto_shrink([false,false]).show(ui,|ui|for (k,p) in self.library_modes.iter().enumerate(){
                                 let matched=channels==Some(p.channels.len());let open_mode=self.library_mode==Some(k);
-                                let title=RichText::new(format!("{:>3} ch   {}",p.channels.len(),p.name)).color(if matched{egui::Color32::from_rgb(120,200,255)}else{text});
+                                let title=RichText::new(format!("{:>3} ch   {}",p.channels.len(),p.name)).color(if matched&&!open_mode{crate::style::INFO}else{text});
                                 if ui.selectable_label(open_mode,title).clicked(){self.library_mode=if open_mode{None}else{Some(k)};}
                                 if open_mode{ui.indent(("mode",k),|ui|{
                                     for (n,attr) in p.channels.iter().enumerate(){let label=p.labels.get(n).filter(|l|*l!=attr).cloned().unwrap_or_else(||friendly(attr).to_string());
@@ -233,50 +688,101 @@ impl Desk {
     }
 
     pub fn surface_controls(&mut self,ui:&mut egui::Ui,id:u32) {
-        let Some(obj)=self.show.stage.objects.iter_mut().find(|o|o.id==id) else{return};
-        ui.checkbox(&mut obj.surface.locked,"Lock position and size");
-        if obj.kind=="Wall"{ui.checkbox(&mut obj.surface.doorway,"Entrance opening");}
-        if obj.kind=="Audience"{ui.add(egui::DragValue::new(&mut obj.surface.audience).range(1..=5000).suffix(" people"));}
-        if obj.kind=="Line array"{ui.horizontal_wrapped(|ui|{
-            ui.add(egui::DragValue::new(&mut obj.surface.modules).range(1..=24).suffix(" cabinets"));
-            ui.add(egui::DragValue::new(&mut obj.surface.splay).range(0.0..=10.0).suffix("° splay"));
-        });}
-        let screen=matches!(obj.kind.as_str(),"LED wall"|"LED floor");
-        if matches!(obj.kind.as_str(),"Pool"|"Pillar"){ui.checkbox(&mut obj.surface.round,"Round footprint");}
-        if obj.kind=="Stairs"{ui.checkbox(&mut obj.surface.handrail,"Handrails");}
-        if matches!(obj.kind.as_str(),"Truss"|"Tower"|"Truss ring"|"Corner"){
-            ui.add_enabled_ui(!obj.surface.locked,|ui|ui.collapsing("Truss construction",|ui|{
-                ui.horizontal_wrapped(|ui|for(n,description)in [(4,"Square"),(3,"Triangular"),(2,"Ladder")]{ui.selectable_value(&mut obj.surface.rails,n,description);});
-                ui.horizontal_wrapped(|ui|{ui.label("Section");for section in [0.22,0.29,0.4]{if ui.button(format!("{} cm",(section*100.) as u32)).clicked(){
-                    match obj.kind.as_str(){"Truss"=>{obj.size.y=section;obj.size.z=section},"Tower"=>{obj.size.x=section;obj.size.z=section},"Corner"=>obj.size=v(section,section,section),_=>obj.size.y=section}
-                }}});
-                if obj.kind=="Truss"{ui.horizontal_wrapped(|ui|{ui.label("Length");for n in 1..=8{let length=n as f32*0.5;if ui.small_button(format!("{length} m")).clicked(){obj.size.x=length;}}});}
-            }));
+        let mut open_layouts=false;
+        let mut ask_art=false;
+        {
+            let Some(obj)=self.show.stage.objects.iter_mut().find(|o|o.id==id) else{return};
+            ui_kit::switch(ui,&mut obj.surface.locked,"Lock position and size");
+            if obj.kind=="Wall"{ui_kit::switch(ui,&mut obj.surface.doorway,"Entrance opening");}
+            if obj.kind=="Audience"{ui.add(egui::DragValue::new(&mut obj.surface.audience).range(1..=5000).suffix(" people"));}
+            if obj.kind=="Line array"{ui.horizontal_wrapped(|ui|{
+                ui.add(egui::DragValue::new(&mut obj.surface.modules).range(1..=24).suffix(" cabinets"));
+                ui.add(egui::DragValue::new(&mut obj.surface.splay).range(0.0..=10.0).suffix("° splay"));
+            });}
+            let screen=matches!(obj.kind.as_str(),"LED wall"|"LED floor");
+            if matches!(obj.kind.as_str(),"Pool"|"Pillar"){ui_kit::switch(ui,&mut obj.surface.round,"Round footprint");}
+            if obj.kind=="Stairs"{ui_kit::switch(ui,&mut obj.surface.handrail,"Handrails");}
+            if matches!(obj.kind.as_str(),"Truss"|"Tower"|"Truss ring"|"Corner"){
+                ui.add_enabled_ui(!obj.surface.locked,|ui|ui_kit::disclosure(ui,("truss_const",id),"Truss construction",None,false,|ui|{
+                    ui_kit::segmented(ui,("truss_rails",id),&mut obj.surface.rails,&[(4,"Square","4-chord box truss"),(3,"Triangular","3-chord triangle truss"),(2,"Ladder","2-chord ladder truss")]);
+                    ui.add_space(4.);
+                    ui.horizontal_wrapped(|ui|{ui.label("Section");for section in [0.22,0.29,0.4]{if ui.button(format!("{} cm",(section*100.) as u32)).clicked(){
+                        match obj.kind.as_str(){"Truss"=>{obj.size.y=section;obj.size.z=section},"Tower"=>{obj.size.x=section;obj.size.z=section},"Corner"=>obj.size=v(section,section,section),_=>obj.size.y=section}
+                    }}});
+                    if obj.kind=="Truss"{ui.horizontal_wrapped(|ui|{ui.label("Length");for n in 1..=8{let length=n as f32*0.5;if ui.small_button(format!("{length} m")).clicked(){obj.size.x=length;}}});}
+                }));
+            }
+            if screen {
+                ui.add_space(4.);
+                ui_kit::section(ui,"LED SHAPE",|ui|{
+                    ui.add_enabled_ui(!obj.surface.locked,|ui|{
+                        let avail=ui.available_width().max(130.0);
+                        let cols=3;
+                        let gap=4.0_f32;
+                        let tile_w=((avail-gap*(cols-1) as f32)/cols as f32).max(40.0);
+                        let tile_size=egui::vec2(tile_w,44.0);
+                        for row in LedShape::ALL.chunks(cols){
+                            ui.horizontal(|ui|{
+                                ui.spacing_mut().item_spacing.x=gap;
+                                for &shape in row{
+                                    let on=obj.surface.led_shape==shape;
+                                    if ui_kit::glyph_tile(ui,tile_size,shape.label(),on,shape.label(),|p,r,c|shape.paint_glyph(p,r,c)).clicked(){
+                                        obj.surface.led_shape=shape;
+                                    }
+                                }
+                            });
+                            ui.add_space(gap);
+                        }
+                    });
+                });
+                ui.add_space(4.);
+                ui_kit::section(ui,"DISPLAY",|ui|{
+                    ui_kit::segmented(ui,("screen_content",id),&mut obj.surface.content,&[
+                        (Content::Animated,"Anim","Animated visual"),
+                        (Content::Solid,"Solid","Solid color"),
+                        (Content::Image,"Image","Artwork image"),
+                        (Content::Off,"Off","Black / powered off"),
+                    ]);
+                    ui.add_space(4.);
+                    let br_label=format!("{}%",(obj.surface.brightness*100.).round() as i32);
+                    ui_kit::slider(ui,"Brightness",&mut obj.surface.brightness,0.0..=1.0,&br_label);
+                    ui.add_space(2.);
+                    if ui_kit::button(ui,if obj.surface.artwork.is_some(){"Change image…"}else{"Load image…"},ui_kit::Prominence::Secondary).clicked(){ask_art=true;}
+                });
+                ui.add_space(4.);
+                ui_kit::section(ui,"CABINETS",|ui|{
+                    ui.add_enabled_ui(!obj.surface.locked,|ui|{
+                        let previous_size=obj.surface.led.map(LedGrid::size);
+                        let mut on=obj.surface.led.is_some();
+                        if ui_kit::switch(ui,&mut on,"Build from LED cabinets").changed(){obj.surface.led=on.then(LedGrid::default);}
+                        if let Some(g)=&mut obj.surface.led{
+                            ui.add_space(3.);
+                            egui::ComboBox::from_id_salt("led_cabinet").selected_text(CABINETS[g.module].0).show_ui(ui,|ui|for(i,(label,_))in CABINETS.iter().enumerate(){ui.selectable_value(&mut g.module,i,*label);});
+                            ui.horizontal_wrapped(|ui|{ui.add(egui::DragValue::new(&mut g.cols).range(1..=80).suffix(" cols"));ui.add(egui::DragValue::new(&mut g.rows).range(1..=40).suffix(" rows"));});
+                            egui::ComboBox::from_id_salt("led_pitch").selected_text(format!("{} mm pitch",g.pitch)).show_ui(ui,|ui|for p in PITCHES{ui.selectable_value(&mut g.pitch,p,format!("{p} mm"));});
+                            let s=g.size();
+                            if previous_size!=Some(s){obj.size=if obj.kind=="LED wall"{s}else{v(s.x,s.z,s.y)};}
+                            let [w,h]=g.resolution();
+                            let total=g.cols as u32*g.rows as u32;
+                            if obj.surface.led_shape.is_rectangle(){
+                                small(ui,format!("{total} cabinets · {w} × {h} px"));
+                            }else{
+                                let active=(total as f32*obj.surface.led_shape.area_fraction()).round().max(1.) as u32;
+                                small(ui,format!("~{active} active / {total} grid · {w} × {h} px"));
+                            }
+                        }
+                    });
+                });
+                ui.add_space(4.);
+                if ui_kit::button(ui,"LED stage layouts…",ui_kit::Prominence::Secondary).clicked(){open_layouts=true;}
+            } else if obj.kind=="Floor plan" {
+                let br_label=format!("{}%",(obj.surface.brightness*100.).round() as i32);
+                ui_kit::slider(ui,"Brightness",&mut obj.surface.brightness,0.0..=1.0,&br_label);
+                if ui_kit::button(ui,if obj.surface.artwork.is_some(){"Change image…"}else{"Load image…"},ui_kit::Prominence::Secondary).clicked(){ask_art=true;}
+            }
         }
-        if screen {
-            ui.add_enabled_ui(!obj.surface.locked,|ui|{
-                let previous_size=obj.surface.led.map(LedGrid::size);
-                let mut on=obj.surface.led.is_some();
-                if ui.checkbox(&mut on,"Build from LED cabinets").changed(){obj.surface.led=on.then(LedGrid::default);}
-                if let Some(g)=&mut obj.surface.led{
-                    egui::ComboBox::from_id_salt("led_cabinet").selected_text(CABINETS[g.module].0).show_ui(ui,|ui|for(i,(label,_))in CABINETS.iter().enumerate(){ui.selectable_value(&mut g.module,i,*label);});
-                    ui.horizontal_wrapped(|ui|{ui.add(egui::DragValue::new(&mut g.cols).range(1..=80).suffix(" cols"));ui.add(egui::DragValue::new(&mut g.rows).range(1..=40).suffix(" rows"));});
-                    egui::ComboBox::from_id_salt("led_pitch").selected_text(format!("{} mm pitch",g.pitch)).show_ui(ui,|ui|for p in PITCHES{ui.selectable_value(&mut g.pitch,p,format!("{p} mm"));});
-                    let s=g.size();
-                    if previous_size!=Some(s){obj.size=if obj.kind=="LED wall"{s}else{v(s.x,s.z,s.y)};}
-                    let [w,h]=g.resolution();small(ui,format!("{} cabinets · {w} × {h} px",g.cols as u32*g.rows as u32));
-                }
-            });
-            egui::ComboBox::from_id_salt("screen_content").selected_text(format!("{:?}",obj.surface.content)).show_ui(ui,|ui|{
-                for (mode,label) in [(Content::Animated,"Animated visual"),(Content::Solid,"Solid color"),(Content::Image,"Artwork"),(Content::Off,"Off")]{
-                    ui.selectable_value(&mut obj.surface.content,mode,label);
-                }
-            });
-        }
-        if screen || obj.kind=="Floor plan" {
-            ui.add(egui::Slider::new(&mut obj.surface.brightness,0.0..=1.).text("Brightness"));
-            if ui.button(if obj.surface.artwork.is_some(){"Change image…"}else{"Load image…"}).clicked(){self.ask_file(FileAction::Artwork);}
-        }
+        if ask_art{self.ask_file(FileAction::Artwork);}
+        if open_layouts{self.led_layout_open=true;}
     }
 
     pub fn transform_selection(&mut self,id:u32,value:V,rotate:bool){

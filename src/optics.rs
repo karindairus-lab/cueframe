@@ -145,8 +145,13 @@ fn prism_tilt(k: Kind) -> f32 { (if k == Kind::Beam { 5. } else { 9f32 }).to_rad
 pub fn transmission(o: &Optics) -> f32 { (1. - o.frost * 0.45) * if o.gobo.is_some() { 0.85 } else { 1. } }
 
 const N: usize = 256;
+const MIP_N: usize = 64;
 #[derive(Debug)]
-pub struct Mask { pub pixels: Vec<u8> }
+pub struct Mask {
+    pub pixels: Vec<u8>,
+    linear: Vec<f32>,
+    mip64: Vec<f32>,
+}
 impl Mask {
     fn new(g: usize) -> Self {
         let shape = Shape::new(g);
@@ -158,14 +163,30 @@ impl Mask {
     }
     fn from_disk(disk:image::GrayImage)->Self {
         let mut pixels = disk.into_raw();
+        let mut linear = Vec::with_capacity(N * N);
         for (i,p) in pixels.iter_mut().enumerate() {
             let x = ((i % N) as f32+0.5)*2./N as f32-1.;
             let y = ((i / N) as f32+0.5)*2./N as f32-1.;
             let r = x.hypot(y);
             let vignette = if r<0.75 {1.-r*(68./255./0.75)} else {(1.-r).max(0.)*(187./255./0.25)};
             *p = (*p as f32 * vignette).round() as u8;
+            let s = *p as f32 / 255.;
+            linear.push(if s < 0.04045 { s / 12.92 } else { ((s + 0.055) / 1.055).powf(2.4) });
         }
-        Self { pixels }
+        let mut mip64 = vec![0.0f32; MIP_N * MIP_N];
+        for my in 0..MIP_N {
+            for mx in 0..MIP_N {
+                let mut sum = 0.0;
+                let base_y = my * 4;
+                let base_x = mx * 4;
+                for dy in 0..4 {
+                    let row = (base_y + dy) * N + base_x;
+                    sum += linear[row] + linear[row + 1] + linear[row + 2] + linear[row + 3];
+                }
+                mip64[my * MIP_N + mx] = sum * (1.0 / 16.0);
+            }
+        }
+        Self { pixels, linear, mip64 }
     }
     pub fn sample(&self, u:f32, v:f32)->f32 {
         if !(0.0..1.).contains(&u) || !(0.0..1.).contains(&v) {return 0.}
@@ -173,6 +194,32 @@ impl Mask {
         let (i,j)=(x as usize,y as usize); let (dx,dy)=(x-i as f32,y-j as f32);
         let row=|j:usize| {let p=j*N+i; self.pixels[p] as f32*(1.-dx)+self.pixels[j*N+(i+1).min(N-1)] as f32*dx};
         (row(j)*(1.-dy)+row((j+1).min(N-1))*dy)/255.
+    }
+    #[inline]
+    pub fn sample_linear(&self, u: f32, v: f32) -> f32 {
+        if !(0.0..1.0).contains(&u) || !(0.0..1.0).contains(&v) { return 0.0; }
+        let x = (u * N as f32 - 0.5).clamp(0.0, (N - 1) as f32);
+        let y = (v * N as f32 - 0.5).clamp(0.0, (N - 1) as f32);
+        let (i, j) = (x as usize, y as usize);
+        let (dx, dy) = (x - i as f32, y - j as f32);
+        let i1 = (i + 1).min(N - 1);
+        let j1 = (j + 1).min(N - 1);
+        let r0 = self.linear[j * N + i] * (1.0 - dx) + self.linear[j * N + i1] * dx;
+        let r1 = self.linear[j1 * N + i] * (1.0 - dx) + self.linear[j1 * N + i1] * dx;
+        r0 * (1.0 - dy) + r1 * dy
+    }
+    #[inline]
+    pub fn sample_haze(&self, u: f32, v: f32) -> f32 {
+        if !(0.0..1.0).contains(&u) || !(0.0..1.0).contains(&v) { return 0.0; }
+        let x = (u * MIP_N as f32 - 0.5).clamp(0.0, (MIP_N - 1) as f32);
+        let y = (v * MIP_N as f32 - 0.5).clamp(0.0, (MIP_N - 1) as f32);
+        let (i, j) = (x as usize, y as usize);
+        let (dx, dy) = (x - i as f32, y - j as f32);
+        let i1 = (i + 1).min(MIP_N - 1);
+        let j1 = (j + 1).min(MIP_N - 1);
+        let r0 = self.mip64[j * MIP_N + i] * (1.0 - dx) + self.mip64[j * MIP_N + i1] * dx;
+        let r1 = self.mip64[j1 * MIP_N + i] * (1.0 - dx) + self.mip64[j1 * MIP_N + i1] * dx;
+        r0 * (1.0 - dy) + r1 * dy
     }
 }
 pub fn mask(g:usize)->&'static Mask {
@@ -248,7 +295,7 @@ fn prism_channel() -> Value { json!({"attr":"prism","ranges":[{"from":0,"to":127
 fn other(label: &str) -> Value { json!({"attr":"other","label":label}) }
 fn a(attr: &str) -> Value { json!(attr) }
 
-/// (group, model) for the patch dialog, built into Cueframe profiles.
+/// (group, model) for the patch dialog, built into Lumora profiles.
 pub fn templates() -> Vec<(&'static str, Profile)> {
     let basic = |name: &str, ch: &str| json!({"name":name,"channels":ch.split_whitespace().collect::<Vec<_>>()});
     let mut list: Vec<(&str, Value)> = vec![

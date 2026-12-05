@@ -14,5 +14,5 @@ labels: bug
 
 **Environment**
 - OS and version:
-- Cueframe version:
+- Lumora version:
 - Fixture or output involved (if any):

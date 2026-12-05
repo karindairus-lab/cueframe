@@ -1,6 +1,6 @@
 # Fixture library data
 
-Cueframe's offline fixture library is built from two openly licensed projects:
+Lumora's offline fixture library is built from two openly licensed projects:
 
 - **Open Fixture Library** — https://open-fixture-library.org — MIT License.
   Fixture definitions © their Open Fixture Library contributors.

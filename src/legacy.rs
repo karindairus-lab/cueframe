@@ -148,13 +148,13 @@ pub fn import(input:&Value,path:&Path)->Result<(Show,Vec<String>),String>{
         f.rot=vec3(&row["rotation"]);f.invert_pan=yes(row,"invertPan")^yes(row,"mirrorPan");f.invert_tilt=yes(row,"invertTilt");
         lamps.insert(orig.into(),id);
     }
-    for row in items(&input["groups"]){s.groups.push(Group{name:word(row,"name","Group").into(),fixtures:items(&row["fixtures"]).iter().filter_map(Value::as_str).filter_map(|id|lamps.get(id).copied()).collect()});}
+    for row in items(&input["groups"]){s.groups.push(Group{name:word(row,"name","Group").into(),fixtures:items(&row["fixtures"]).iter().filter_map(Value::as_str).filter_map(|id|lamps.get(id).copied()).collect(),..Default::default()});}
     for row in items(&input["scenes"]){let name=word(row,"name","Scene");let id=s.id();let orig=word(row,"id","");
         if orig.is_empty()||scenes.insert(orig.to_string(),id).is_some(){return Err(format!("Invalid scene identifier for {name}."))}
         let base=looks(row,&s,&lamps,&mut notes,name);
         let steps=items(&row["steps"]).iter().map(|st|Step{looks:looks(st,&s,&lamps,&mut notes,name),length:num(st,"len",1.).clamp(0.5,4.)}).collect();
         let chase=Chase{steps,seconds:num(row,"stepTime",1.).clamp(0.05,120.),beats:num(row,"stepBeats",1.).clamp(0.25,16.),crossfade:num(row,"xfade",0.5).clamp(0.,1.),speed:num(row,"speed",1.).clamp(0.125,8.),sync:yes(row,"sync"),mode:match word(row,"repeat","loop"){"once"=>1,"pingpong"=>2,"random"=>3,_=>0}};
-        s.scenes.push(Scene{id,name:name.into(),page:pages.get(word(row,"page","main")).copied().unwrap_or(0),color:color(&row["color"],[153,111,224]),flash:word(row,"mode","toggle")=="flash",fade:num(row,"fadeIn",0.).max(0.),looks:base,level:1.,chase});
+        s.scenes.push(Scene{id,name:name.into(),page:pages.get(word(row,"page","main")).copied().unwrap_or(0),color:color(&row["color"],[153,111,224]),flash:word(row,"mode","toggle")=="flash",fade:num(row,"fadeIn",0.).max(0.),looks:base,level:1.,chase,merge:MergeMode::Htp});
         if (num(row,"fadeOut",0.)-num(row,"fadeIn",0.)).abs()>0.001||yes(row,"pinned")||items(&row["steps"]).iter().any(|step|!step["xf"].is_null()){
             notes.insert(format!("{name} — check pinned status and individual fade settings."));}
     }
@@ -165,7 +165,7 @@ pub fn import(input:&Value,path:&Path)->Result<(Show,Vec<String>),String>{
         "blackout"=>CueAction::Blackout{all:track=="*"||row["track"].is_null()},
         "strobe"=>CueAction::Strobe{duration:num(row,"duration",1.).clamp(0.1,60.),rate:num(row,"rate",12.).clamp(1.,15.),mode:match word(row,"mode","all"){"slide"=>1,"bounce"=>2,"random"=>3,_=>0},white:yes(row,"white")},_=>CueAction::Look};
         let scene=scenes.get(word(row,"sceneId","")).copied().unwrap_or(0);if action==CueAction::Look&&scene==0{notes.insert(format!("Cue {name} — missing scene."));continue}
-        s.cues.push(Cue{scene,name:name.into(),timed:row["tc"].is_number(),at:num(row,"tc",0.).max(0.),fade:num(row,"fade",s.scene(scene).map_or(0.,|sc|sc.fade)).max(0.),hold:num(row,"wait",0.).max(0.),follow:yes(row,"auto"),track:tracks.get(track).copied().unwrap_or(0),action});
+        s.cues.push(Cue{scene,name:name.into(),timed:row["tc"].is_number(),at:num(row,"tc",0.).max(0.),fade:num(row,"fade",s.scene(scene).map_or(0.,|sc|sc.fade)).max(0.),hold:num(row,"wait",0.).max(0.),follow:yes(row,"auto"),track:tracks.get(track).copied().unwrap_or(0),action,..Default::default()});
         if row["times"].is_object(){notes.insert(format!("Cue {name} — review individual attribute timings."));}
     }
     for row in items(&input["midi"]["mappings"]){let a=&row["action"];let target=match word(a,"type",""){"scene"=>"Scene","sceneHold"=>"Hold scene","grandMaster"=>"Grand master","blackout"=>"Blackout","tap"=>"Tap tempo","cueGo"=>"Next cue","cueBack"=>"Previous cue","releaseAll"=>"Release",
@@ -173,7 +173,7 @@ pub fn import(input:&Value,path:&Path)->Result<(Show,Vec<String>),String>{
         let scene=scenes.get(word(a,"sceneId","")).copied().unwrap_or(0);
         if matches!(target,"Scene"|"Hold scene")&&scene==0{notes.insert("MIDI — reassign the control for a missing scene.".into());continue}
         if row["device"].as_str().is_some_and(|d|!d.is_empty()){notes.insert("MIDI — select the matching input device before using its controls.".into());}
-        s.midi.push(crate::midi::Mapping{status:if word(row,"kind","note")=="cc"{0xb0}else{0x90}|((num(row,"channel",1.) as u8).clamp(1,16)-1),key:(num(row,"number",0.) as u8).min(127),target:target.into(),scene});
+        s.midi.push(crate::midi::Mapping{status:if word(row,"kind","note")=="cc"{0xb0}else{0x90}|((num(row,"channel",1.) as u8).clamp(1,16)-1),key:(num(row,"number",0.) as u8).min(127),target:target.into(),scene,group:0});
     }
     for song in items(&input["setlist"]["songs"]){notes.insert(format!("Set list — set up the song “{}” and its reference track separately.",word(song,"name","Song")));}
     if !items(&input["keyboard"]["mappings"]).is_empty(){notes.insert("Custom keyboard assignments — scenes use this desk’s page shortcuts.".into());}
