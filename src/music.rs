@@ -4,7 +4,7 @@ const SR:usize=11025;
 const WINDOW:usize=1024;
 const HOP:usize=128;
 #[derive(Clone,Debug,Default,PartialEq,Serialize,Deserialize)]
-pub struct Track{pub path:String,pub bpm:f32,pub first:f32,pub duration:f32,pub sections:Vec<f32>,pub waveform:Vec<f32>}
+pub struct Track{pub path:String,pub bpm:f32,pub first:f32,pub duration:f32,pub sections:Vec<f32>,pub waveform:Vec<f32>,#[serde(default,skip_serializing_if="Vec::is_empty")]pub spectrum:Vec<[u8;16]>}
 fn fft(re:&mut [f32;WINDOW],im:&mut [f32;WINDOW]){
     let mut j=0;for i in 1..WINDOW{let mut bit=WINDOW>>1;while j&bit!=0{j^=bit;bit>>=1;}j^=bit;if i<j{re.swap(i,j);im.swap(i,j)}}
     let mut len=2;while len<=WINDOW{let (si,co)=(-TAU/len as f32).sin_cos();for start in (0..WINDOW).step_by(len){let (mut wr,mut wi)=(1.,0.);
@@ -120,7 +120,25 @@ pub fn analyze(samples:&[f32])->Result<Track,String>{
         let a=(((t-OFFSET)*RATE-phase)/period).round().max(0.) as usize;band_mean(&vectors,a,a+4)}).collect();
     let sections=sections(&bars,first,bar,start,duration);
     let mut waveform=vec![0.;240];for(i,part)in spectral.chunks(n.div_ceil(240)).enumerate(){waveform[i]=part.iter().map(|x|x[BANDS]).fold(0.,f32::max)/peak;}
-    Ok(Track{path:String::new(),bpm:(60./beat) as f32,first:start as f32,duration:duration as f32,sections,waveform})
+    let spec_frames=(duration*20.).round().max(1.) as usize;
+    let spec_peak=spectral.iter().flat_map(|f|f[..BANDS].iter().copied()).fold(0f32,f32::max).max(1e-6);
+    let mut spectrum=Vec::with_capacity(spec_frames);
+    for i in 0..spec_frames{
+        let a=(i*n)/spec_frames;
+        let b=(((i+1)*n)/spec_frames).max(a+1).min(n);
+        let avg=band_mean(&spectral,a,b);
+        let mut out=[0u8;16];
+        for (band,slot) in out.iter_mut().enumerate(){
+            let pos=band as f32*(BANDS-1) as f32/15.;
+            let lo=(pos.floor() as usize).min(BANDS-1);
+            let hi=(lo+1).min(BANDS-1);
+            let frac=pos-lo as f32;
+            let val=avg[lo]+(avg[hi]-avg[lo])*frac;
+            *slot=((val/spec_peak).clamp(0.,1.)*255.).round() as u8;
+        }
+        spectrum.push(out);
+    }
+    Ok(Track{path:String::new(),bpm:(60./beat) as f32,first:start as f32,duration:duration as f32,sections,waveform,spectrum})
 }
 fn tool(name:&str)->PathBuf{for parent in ["/opt/homebrew/bin","/usr/local/bin","/usr/bin"]{let path=Path::new(parent).join(name);if path.is_file(){return path}}PathBuf::from(name)}
 pub fn load(path:&Path)->Result<Track,String>{
@@ -162,6 +180,68 @@ impl Track{
         out
     }
 
+    pub fn spectrum_at(&self, time_s:f32)->[f32;16]{
+        if self.spectrum.is_empty()||self.duration<=0.{return [0.;16];}
+        let frac=(time_s/self.duration).clamp(0.,1.);
+        let max_idx=self.spectrum.len()-1;
+        let pos=frac*max_idx as f32;
+        let lo=(pos.floor() as usize).min(max_idx);
+        let hi=(lo+1).min(max_idx);
+        let t=pos-lo as f32;
+        std::array::from_fn(|b|{
+            let a=self.spectrum[lo][b] as f32/255.;
+            let c=self.spectrum[hi][b] as f32/255.;
+            (a+(c-a)*t).clamp(0.,1.)
+        })
+    }
+
+    #[allow(dead_code)]
+    pub fn section_energies(&self)->Vec<(f32,f32,f32)>{
+        if self.duration<=0.{return vec![];}
+        let mut bounds=Vec::with_capacity(self.sections.len()+2);
+        bounds.push(0.0f32);
+        for &t in &self.sections{
+            if t.is_finite()&&t>0.05&&t<self.duration-0.05{bounds.push(t);}
+        }
+        bounds.push(self.duration);
+        bounds.sort_by(f32::total_cmp);
+        let mut dedup:Vec<f32>=Vec::with_capacity(bounds.len());
+        for t in bounds{
+            if dedup.last().map_or(true,|&prev|(t-prev)>=0.05){dedup.push(t);}
+        }
+        if dedup.last().copied().unwrap_or(0.)<self.duration{
+            if let Some(last)=dedup.last_mut(){*last=self.duration;}
+        }
+        if dedup.len()<2{return vec![];}
+        let mut raw=Vec::with_capacity(dedup.len()-1);
+        let mut peak=0f32;
+        for win in dedup.windows(2){
+            let (start_s,end_s)=(win[0],win[1]);
+            let energy=if !self.spectrum.is_empty(){
+                let len=self.spectrum.len();
+                let a=((start_s/self.duration).clamp(0.,1.)*len as f32).floor() as usize;
+                let b=((end_s/self.duration).clamp(0.,1.)*len as f32).ceil() as usize;
+                let a=a.min(len-1);
+                let b=b.max(a+1).min(len);
+                let sum:f32=self.spectrum[a..b].iter().map(|f|f.iter().map(|&v|v as f32/255.).sum::<f32>()/16.).sum();
+                sum/(b-a) as f32
+            }else if !self.waveform.is_empty(){
+                let len=self.waveform.len();
+                let a=((start_s/self.duration).clamp(0.,1.)*len as f32).floor() as usize;
+                let b=((end_s/self.duration).clamp(0.,1.)*len as f32).ceil() as usize;
+                let a=a.min(len-1);
+                let b=b.max(a+1).min(len);
+                self.waveform[a..b].iter().sum::<f32>()/(b-a) as f32
+            }else{0.};
+            peak=peak.max(energy);
+            raw.push((start_s,end_s,energy));
+        }
+        if peak>0.{
+            for item in &mut raw{item.2=(item.2/peak).clamp(0.,1.);}
+        }
+        raw
+    }
+
 }
 #[derive(Default)]
 pub struct Player{child:Option<Child>,pub origin:f32}
@@ -174,4 +254,50 @@ impl Player{
     pub fn active(&self)->bool{self.child.is_some()}
 }
 impl Drop for Player{fn drop(&mut self){self.stop()}}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn analyze_populates_spectrum_and_section_energies() {
+        let dur_s = 6usize;
+        let n = SR * dur_s;
+        let samples: Vec<f32> = (0..n)
+            .map(|i| {
+                let t = i as f32 / SR as f32;
+                let amp = if t < 3.0 { 0.25 } else { 0.85 };
+                amp * (TAU * 110.0 * t).sin() + 0.15 * amp * (TAU * 880.0 * t).sin()
+            })
+            .collect();
+        let mut track = analyze(&samples).expect("analyze synthetic track");
+        assert!(!track.spectrum.is_empty());
+        assert!(track.spectrum.len() >= dur_s * 18 && track.spectrum.len() <= dur_s * 22);
+
+        let mid = track.spectrum_at(4.0);
+        assert!(mid.iter().any(|&v| v > 0.2), "expected active spectrum bands: {mid:?}");
+        assert!(mid.iter().all(|&v| (0.0..=1.0).contains(&v)));
+
+        // Force two sections (unsorted order) to verify chronological sorting & normalization.
+        track.sections = vec![4.5, 2.0];
+        let energies = track.section_energies();
+        assert_eq!(energies.len(), 3);
+        assert!((energies[0].0 - 0.0).abs() < 0.01);
+        assert!((energies[0].1 - 2.0).abs() < 0.01);
+        assert!((energies[1].0 - 2.0).abs() < 0.01);
+        assert!((energies[1].1 - 4.5).abs() < 0.01);
+        assert!((energies[2].0 - 4.5).abs() < 0.01);
+        assert!((energies[2].1 - track.duration).abs() < 0.01);
+        assert!(energies[2].2 > energies[0].2, "louder second half should have higher energy");
+        assert!((energies.iter().map(|e| e.2).fold(0.0f32, f32::max) - 1.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn track_serde_backward_compatible_without_spectrum() {
+        let json = r#"{"path":"a.wav","bpm":120.0,"first":0.0,"duration":10.0,"sections":[],"waveform":[]}"#;
+        let track: Track = serde_json::from_str(json).expect("deserialize legacy track");
+        assert!(track.spectrum.is_empty());
+        assert_eq!(track.spectrum_at(1.0), [0.0; 16]);
+    }
+}
 

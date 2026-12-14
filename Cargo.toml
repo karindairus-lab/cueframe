@@ -1,5 +1,5 @@
 [package]
-name = "cueframe"
+name = "lumora"
 version = "0.1.2"
 authors = ["Khang Duy"]
 edition = "2021"
@@ -23,5 +23,5 @@ winit = "0.30"
 [profile.dev]
 debug = 0
 
-[profile.dev.package.cueframe]
+[profile.dev.package.lumora]
 opt-level = 2

@@ -1,9 +1,975 @@
-<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Cueframe Remote</title>
-<style>*{box-sizing:border-box}body{margin:0 auto;max-width:700px;background:#0a0c10;color:#e7eaf0;font:16px -apple-system,BlinkMacSystemFont,sans-serif;padding:24px}h1{font-size:28px;margin:8px 0 4px}p{color:#9da6bb}button{cursor:pointer;background:#1b202b;color:inherit;border:1px solid #343a4c;border-radius:8px;padding:13px 18px;font:inherit}button.active{border-color:#bb95ff;background:#352747}.row,.pads{display:flex;flex-wrap:wrap;gap:8px;margin:16px 0 24px}.pads button{min-width:108px;flex:1;border-left:3px solid var(--c)}input{width:100%;accent-color:#b38bff}#go{background:#7543b5}output{float:right}</style>
-<h1 id="name">Cueframe</h1><p id="state" role="status">Connecting to the desk…</p><div class="row"><button id="go" data-act="go">GO ›</button><button data-act="back">Back</button><button id="black" data-act="blackout">Blackout</button><button data-act="release">Release</button></div><label for="master">Grand master <output id="value"></output></label><input id="master" type="range" min="0" max="100" step="1"><h2>Scenes</h2><div class="pads" id="scenes"></div>
-<footer><p>Cueframe by Khang Duy</p></footer>
-<script>const by=id=>document.getElementById(id);const key=location.hash.slice(1)||sessionStorage.getItem("desk");if(key)sessionStorage.setItem("desk",key);history.replaceState(null,"",location.pathname);
-const headers={"Authorization":"Bearer "+(key||""),"Content-Type":"application/json"};async function action(data){try{const r=await fetch("/action",{method:"POST",headers,body:JSON.stringify(data)});if(!r.ok)throw Error(await r.text());await refresh()}catch(e){by("state").textContent=e.message}}
-for(const button of document.querySelectorAll("[data-act]"))button.onclick=()=>action({action:button.dataset.act});by("master").onchange=e=>action({action:"master",value:Number(e.target.value)/100});
-let last="";async function refresh(){try{const r=await fetch("/state",{headers,cache:"no-store"});if(!r.ok)throw Error(await r.text());const s=await r.json();if(!s.name)return;by("name").textContent=s.name;by("state").textContent=s.black?"Blackout active":"Connected to Cueframe";by("black").classList.toggle("active",s.black);if(document.activeElement!==by("master"))by("master").value=Math.round(s.master*100);by("value").textContent=Math.round(s.master*100)+"%";const mark=JSON.stringify(s.scenes);if(mark!==last){by("scenes").replaceChildren();for(const item of s.scenes){const b=document.createElement("button");b.textContent=item[1];b.style.setProperty("--c","rgb("+item[2].join(",")+")");b.classList.toggle("active",item[3]);b.onclick=()=>action({action:"scene",id:item[0]});by("scenes").append(b)}last=mark}}catch(e){by("state").textContent=e.message}}
-refresh();setInterval(refresh,600);</script></html>
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
+<meta name="theme-color" content="#100e0b">
+<title>Lumora Remote</title>
+<style>
+  *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+  :root{
+    color-scheme:dark;
+    --bg:#100e0b;
+    --sunk:#090a0c;
+    --panel:#131519;
+    --card:#181b20;
+    --lift:#21252c;
+    --border:#2c313b;
+    --border-hi:#444b58;
+    --ink:#f2f4f8;
+    --muted:#9ea4b0;
+    --amber:#f5a524;
+    --amber-hi:#ffc65a;
+    --amber-tint:#2e210b;
+    --info:#5bc8e8;
+    --ok:#5fcb82;
+    --alert:#f2666c;
+  }
+  html{background:var(--bg)}
+  body{
+    margin:0 auto;
+    max-width:740px;
+    min-height:100dvh;
+    background:var(--bg);
+    color:var(--ink);
+    font:15px/1.35 -apple-system,BlinkMacSystemFont,"SF Pro Text","Segoe UI",sans-serif;
+    padding-bottom:calc(28px + env(safe-area-inset-bottom,0px));
+    overflow-x:hidden;
+  }
+
+  /* Machined FOH Top Bezel */
+  header.sticky{
+    position:sticky;
+    top:0;
+    z-index:30;
+    padding:calc(10px + env(safe-area-inset-top,0px)) 14px 10px;
+    background:var(--panel);
+    border-bottom:1px solid var(--border);
+    box-shadow:inset 0 1px 0 rgba(255,255,255,0.05),0 2px 10px rgba(0,0,0,0.45);
+    display:flex;
+    align-items:center;
+    gap:10px;
+    flex-wrap:wrap;
+  }
+  .title-wrap{flex:1;min-width:136px}
+  h1{
+    font-size:17px;
+    font-weight:700;
+    letter-spacing:0.01em;
+    margin:0;
+    line-height:1.2;
+    color:var(--ink);
+  }
+  .status-row{display:flex;align-items:center;gap:7px;margin-top:3px}
+  .status-dot{
+    width:8px;height:8px;border-radius:2px;flex:none;
+    background:var(--amber);
+    box-shadow:0 0 6px rgba(245,165,36,0.7);
+    transition:background .15s,box-shadow .15s;
+  }
+  body.is-online .status-dot{
+    background:var(--ok);
+    box-shadow:0 0 7px rgba(95,203,130,0.8);
+  }
+  body.is-blackout .status-dot{
+    background:var(--alert);
+    box-shadow:0 0 8px rgba(242,102,108,0.9);
+  }
+  body.is-offline .status-dot{
+    background:var(--border-hi);
+    box-shadow:none;
+  }
+  #state{
+    margin:0;
+    font-size:12px;
+    color:var(--muted);
+    white-space:nowrap;
+    overflow:hidden;
+    text-overflow:ellipsis;
+  }
+  body.is-blackout #state{color:var(--alert);font-weight:600}
+
+  .top-btns{display:flex;gap:8px;align-items:center}
+
+  /* Crisp 6px-chamfered machined hardware buttons */
+  button{
+    position:relative;
+    cursor:pointer;
+    background:var(--card);
+    color:var(--ink);
+    border:1px solid var(--border);
+    border-radius:6px;
+    padding:11px 14px;
+    font:600 14px/1.15 inherit;
+    touch-action:manipulation;
+    -webkit-user-select:none;
+    user-select:none;
+    box-shadow:inset 0 1px 0 rgba(255,255,255,0.05),0 1px 2px rgba(0,0,0,0.55);
+    transition:background .1s,border-color .1s,box-shadow .1s,transform .06s,color .1s;
+  }
+  button:hover{background:var(--lift);border-color:var(--border-hi)}
+  button:active{transform:translateY(1px);box-shadow:inset 0 2px 4px rgba(0,0,0,0.6)}
+  button:focus-visible{outline:2px solid var(--amber-hi);outline-offset:2px}
+
+  #tap,#black{
+    min-height:44px;
+    padding:10px 14px;
+    font-weight:700;
+    letter-spacing:0.03em;
+    text-transform:uppercase;
+    font-size:12.5px;
+  }
+  #tap{
+    min-width:86px;
+    background:var(--card);
+    border-color:rgba(245,165,36,0.45);
+    color:var(--amber-hi);
+    box-shadow:inset 0 1px 0 rgba(255,198,90,0.14),0 1px 2px rgba(0,0,0,0.55);
+  }
+  #tap.pulse{
+    background:var(--amber);
+    border-color:var(--amber-hi);
+    color:#1a1206;
+    box-shadow:inset 0 1px 0 rgba(255,255,255,0.35),0 0 14px rgba(245,165,36,0.55);
+  }
+  #black{
+    background:#261315;
+    border-color:#7d2f34;
+    color:#ffb3b6;
+    box-shadow:inset 0 1px 0 rgba(255,255,255,0.06),0 1px 2px rgba(0,0,0,0.6);
+  }
+  #black.active{
+    background:var(--alert);
+    border-color:#ffb3b6;
+    color:#1a090a;
+    box-shadow:inset 0 1px 0 rgba(255,255,255,0.38),0 0 18px rgba(242,102,108,0.62);
+  }
+
+  /* Recessed Hardware Tab Bank */
+  nav.tabs{
+    display:flex;
+    gap:4px;
+    margin:12px 14px 0;
+    padding:4px;
+    border-radius:6px;
+    background:var(--sunk);
+    border:1px solid var(--border);
+    box-shadow:inset 0 1px 3px rgba(0,0,0,0.65);
+  }
+  nav.tabs button{
+    flex:1;
+    min-height:40px;
+    padding:8px 10px;
+    border-radius:5px;
+    border:1px solid transparent;
+    background:transparent;
+    color:var(--muted);
+    box-shadow:none;
+    font-size:13px;
+    font-weight:700;
+    letter-spacing:0.02em;
+  }
+  nav.tabs button:hover{color:var(--ink);background:rgba(255,255,255,0.03);border-color:transparent}
+  nav.tabs button.active{
+    background:var(--amber-tint);
+    border-color:var(--amber);
+    color:var(--amber-hi);
+    box-shadow:inset 0 1px 0 rgba(255,198,90,0.22),inset 0 -2px 0 var(--amber);
+  }
+
+  main{padding:12px 14px}
+  .tab-pane{display:none}
+  .tab-pane.active{display:block}
+
+  /* Hardware Transport Row */
+  .row{
+    display:grid;
+    grid-template-columns:1.35fr 1fr 1fr 1.15fr;
+    gap:8px;
+    margin:2px 0 14px;
+  }
+  @media (max-width:440px){
+    .row{grid-template-columns:1fr 1fr}
+  }
+  .row button{
+    min-height:52px;
+    padding:12px 10px;
+    font-size:14px;
+    font-weight:700;
+    letter-spacing:0.02em;
+  }
+  #go{
+    background:var(--amber);
+    border-color:var(--amber-hi);
+    color:#1a1206;
+    font-size:16px;
+    font-weight:800;
+    letter-spacing:0.04em;
+    box-shadow:inset 0 1px 0 rgba(255,255,255,0.34),0 2px 12px rgba(245,165,36,0.28);
+  }
+  #go:hover{background:var(--amber-hi);border-color:#ffe19c}
+  #go:active{background:#e09418;transform:translateY(1px)}
+  #autosound.active{
+    background:#12291c;
+    border-color:var(--ok);
+    color:#c9f7d8;
+    box-shadow:inset 0 1px 0 rgba(95,203,130,0.25),inset 0 -2px 0 var(--ok),0 0 12px rgba(95,203,130,0.22);
+  }
+
+  /* Precision Console Grand Master Fader Bay */
+  .card{
+    background:var(--panel);
+    border:1px solid var(--border);
+    border-radius:6px;
+    padding:13px 15px 15px;
+    margin-bottom:16px;
+    box-shadow:inset 0 1px 0 rgba(255,255,255,0.05),0 2px 6px rgba(0,0,0,0.4);
+  }
+  label.slider-lbl{
+    display:flex;
+    justify-content:space-between;
+    align-items:baseline;
+    font-size:12px;
+    font-weight:700;
+    letter-spacing:0.08em;
+    text-transform:uppercase;
+    color:var(--muted);
+    margin-bottom:10px;
+  }
+  #value{
+    font-size:16px;
+    font-weight:700;
+    font-variant-numeric:tabular-nums;
+    font-family:ui-monospace,SFMono-Regular,Menlo,monospace;
+    color:var(--amber-hi);
+    padding:2px 8px;
+    border-radius:4px;
+    background:var(--sunk);
+    border:1px solid var(--border);
+  }
+  .fader-scale{
+    display:flex;
+    justify-content:space-between;
+    margin-top:6px;
+    padding:0 2px;
+    font:600 10px/1 ui-monospace,SFMono-Regular,Menlo,monospace;
+    color:var(--muted);
+    opacity:0.75;
+    user-select:none;
+  }
+
+  /* Recessed Fader Slot & Grooved Console Fader Cap */
+  input[type=range]{
+    -webkit-appearance:none;
+    appearance:none;
+    width:100%;
+    height:38px;
+    margin:0;
+    background:transparent;
+    cursor:pointer;
+    --val:100%;
+  }
+  input[type=range]:focus{outline:none}
+  input[type=range]::-webkit-slider-runnable-track{
+    height:10px;
+    border-radius:3px;
+    border:1px solid var(--border);
+    background:
+      linear-gradient(90deg,var(--amber) 0%,var(--amber-hi) var(--val),var(--sunk) var(--val),var(--sunk) 100%);
+    box-shadow:inset 0 2px 4px rgba(0,0,0,0.85);
+  }
+  input[type=range]::-webkit-slider-thumb{
+    -webkit-appearance:none;
+    appearance:none;
+    width:24px;
+    height:34px;
+    margin-top:-13px;
+    border-radius:4px;
+    border:1px solid var(--border-hi);
+    background:
+      linear-gradient(90deg,transparent 0%,transparent 43%,var(--amber-hi) 43%,var(--amber-hi) 57%,transparent 57%,transparent 100%),
+      repeating-linear-gradient(180deg,rgba(255,255,255,0.08) 0px,rgba(255,255,255,0.08) 2px,rgba(0,0,0,0.34) 2px,rgba(0,0,0,0.34) 5px),
+      linear-gradient(180deg,#303642 0%,#1f232b 52%,#171a20 100%);
+    box-shadow:inset 0 1px 0 rgba(255,255,255,0.22),inset 0 -1px 0 rgba(0,0,0,0.7),0 3px 8px rgba(0,0,0,0.75);
+    transition:border-color .1s,box-shadow .1s;
+  }
+  input[type=range]:active::-webkit-slider-thumb{
+    border-color:var(--amber-hi);
+    box-shadow:inset 0 1px 0 rgba(255,255,255,0.28),0 0 10px rgba(245,165,36,0.45),0 3px 8px rgba(0,0,0,0.8);
+  }
+  input[type=range]::-moz-range-track{
+    height:10px;
+    border-radius:3px;
+    border:1px solid var(--border);
+    background:var(--sunk);
+    box-shadow:inset 0 2px 4px rgba(0,0,0,0.85);
+  }
+  input[type=range]::-moz-range-progress{
+    height:10px;
+    border-radius:3px;
+    background:linear-gradient(90deg,var(--amber),var(--amber-hi));
+  }
+  input[type=range]::-moz-range-thumb{
+    width:24px;
+    height:34px;
+    border-radius:4px;
+    border:1px solid var(--border-hi);
+    background:
+      linear-gradient(90deg,transparent 0%,transparent 43%,var(--amber-hi) 43%,var(--amber-hi) 57%,transparent 57%,transparent 100%),
+      repeating-linear-gradient(180deg,rgba(255,255,255,0.08) 0px,rgba(255,255,255,0.08) 2px,rgba(0,0,0,0.34) 2px,rgba(0,0,0,0.34) 5px),
+      linear-gradient(180deg,#303642 0%,#1f232b 52%,#171a20 100%);
+    box-shadow:inset 0 1px 0 rgba(255,255,255,0.22),inset 0 -1px 0 rgba(0,0,0,0.7),0 3px 8px rgba(0,0,0,0.75);
+  }
+
+  h2{
+    font-size:11.5px;
+    font-weight:700;
+    letter-spacing:.10em;
+    text-transform:uppercase;
+    color:var(--muted);
+    margin:16px 0 9px;
+  }
+
+  /* Executor Scene Pads with Top LED Color Strip & ON AIR Tally */
+  .pads{
+    display:grid;
+    grid-template-columns:repeat(auto-fill,minmax(122px,1fr));
+    gap:8px;
+  }
+  .pads button{
+    position:relative;
+    overflow:hidden;
+    min-height:64px;
+    border-radius:6px;
+    text-align:left;
+    padding:15px 12px 11px;
+    font-weight:600;
+    font-size:13.5px;
+    line-height:1.25;
+    display:flex;
+    flex-direction:column;
+    justify-content:space-between;
+    gap:6px;
+    background:var(--card);
+    border:1px solid var(--border);
+    box-shadow:inset 0 1px 0 rgba(255,255,255,0.05),0 2px 4px rgba(0,0,0,0.45);
+  }
+  .pads button::before{
+    content:"";
+    position:absolute;
+    left:0;
+    right:0;
+    top:0;
+    height:4px;
+    background:var(--c,var(--amber));
+    box-shadow:0 1px 8px var(--c,var(--amber));
+  }
+  .pads button.active{
+    background:var(--amber-tint);
+    border-color:var(--amber);
+    color:var(--ink);
+    box-shadow:inset 0 1px 0 rgba(255,198,90,0.18),0 0 14px rgba(245,165,36,0.26);
+  }
+  .pads button.active::before{
+    height:5px;
+    box-shadow:0 1px 12px var(--c,var(--amber));
+  }
+  .pads button.active::after{
+    content:"ON AIR";
+    align-self:flex-start;
+    font-size:9.5px;
+    font-weight:800;
+    letter-spacing:0.1em;
+    padding:2px 6px;
+    border-radius:3px;
+    background:var(--amber);
+    color:#1a1206;
+  }
+
+  /* 2D Floorplan Selection Bar & Sunken Display Bezel */
+  .sel-bar{
+    display:flex;
+    align-items:center;
+    gap:6px;
+    margin-bottom:9px;
+    flex-wrap:wrap;
+  }
+  .sel-bar button{
+    min-height:38px;
+    padding:7px 13px;
+    font-size:12.5px;
+    font-weight:700;
+    letter-spacing:0.02em;
+  }
+  .sel-info{
+    margin-left:auto;
+    font-size:12px;
+    font-weight:700;
+    font-variant-numeric:tabular-nums;
+    font-family:ui-monospace,SFMono-Regular,Menlo,monospace;
+    color:var(--amber-hi);
+    padding:6px 10px;
+    border-radius:5px;
+    background:var(--sunk);
+    border:1px solid var(--border);
+  }
+  .canvas-wrap{
+    position:relative;
+    border-radius:6px;
+    overflow:hidden;
+    background:var(--sunk);
+    border:1px solid var(--border);
+    box-shadow:inset 0 2px 6px rgba(0,0,0,0.75);
+  }
+  #floor{display:block;width:100%;height:296px;touch-action:none}
+  .hint{font-size:12px;color:var(--muted);margin:8px 0 14px}
+
+  /* Calibrated XY Encoder Scope Pad */
+  .xy-wrap{
+    position:relative;
+    height:180px;
+    border-radius:6px;
+    border:1px solid var(--border);
+    background-color:var(--sunk);
+    background-image:
+      linear-gradient(to right,rgba(242,244,248,0.045) 1px,transparent 1px),
+      linear-gradient(to bottom,rgba(242,244,248,0.045) 1px,transparent 1px);
+    background-size:24px 24px;
+    box-shadow:inset 0 2px 8px rgba(0,0,0,0.8);
+    touch-action:none;
+    overflow:hidden;
+    display:flex;
+    align-items:center;
+    justify-content:center;
+  }
+  .xy-wrap::before{
+    content:"";
+    position:absolute;
+    width:116px;
+    height:116px;
+    border-radius:50%;
+    border:1px dashed rgba(245,165,36,0.22);
+    pointer-events:none;
+  }
+  .xy-wrap::after{
+    content:"";
+    position:absolute;
+    width:56px;
+    height:56px;
+    border-radius:50%;
+    border:1px solid rgba(91,200,232,0.16);
+    pointer-events:none;
+  }
+  .xy-cross-h{position:absolute;left:0;right:0;top:50%;height:1px;background:rgba(245,165,36,0.26)}
+  .xy-cross-v{position:absolute;top:0;bottom:0;left:50%;width:1px;background:rgba(245,165,36,0.26)}
+  .xy-lbl{
+    position:absolute;
+    top:8px;
+    left:10px;
+    font:700 10.5px/1 ui-monospace,SFMono-Regular,Menlo,monospace;
+    letter-spacing:0.06em;
+    text-transform:uppercase;
+    color:var(--muted);
+    background:rgba(9,10,12,0.82);
+    padding:3px 6px;
+    border-radius:3px;
+    border:1px solid var(--border);
+    pointer-events:none;
+  }
+  .xy-dot{
+    width:28px;
+    height:28px;
+    border-radius:50%;
+    position:absolute;
+    left:50%;
+    top:50%;
+    transform:translate(-50%,-50%);
+    pointer-events:none;
+    border:2px solid var(--amber-hi);
+    background:rgba(245,165,36,0.16);
+    box-shadow:0 0 12px rgba(245,165,36,0.45),inset 0 0 6px rgba(255,198,90,0.3);
+  }
+  .xy-dot::after{
+    content:"";
+    position:absolute;
+    left:50%;
+    top:50%;
+    width:6px;
+    height:6px;
+    border-radius:50%;
+    transform:translate(-50%,-50%);
+    background:var(--amber-hi);
+  }
+
+  footer{
+    text-align:center;
+    font-size:11.5px;
+    letter-spacing:0.04em;
+    color:var(--muted);
+    opacity:0.72;
+    margin-top:18px;
+  }
+</style>
+</head>
+<body>
+<header class="sticky">
+  <div class="title-wrap">
+    <h1 id="name">Lumora</h1>
+    <div class="status-row">
+      <span class="status-dot" aria-hidden="true"></span>
+      <p id="state" role="status">Connecting to the desk…</p>
+    </div>
+  </div>
+  <div class="top-btns">
+    <button id="tap" data-act="tap">Tap</button>
+    <button id="black" data-act="blackout">Blackout</button>
+  </div>
+</header>
+
+<nav class="tabs" role="tablist">
+  <button id="tab-live" class="active" data-tab="live">Live Pads &amp; Cues</button>
+  <button id="tab-floor" data-tab="floor">2D Floorplan &amp; Pad</button>
+</nav>
+
+<main>
+  <section id="pane-live" class="tab-pane active">
+    <div class="row">
+      <button id="go" data-act="go">GO ›</button>
+      <button data-act="back">Back</button>
+      <button data-act="release">Release</button>
+      <button id="autosound" data-act="autosound">Auto Sound</button>
+    </div>
+    <div class="card">
+      <label class="slider-lbl" for="master"><span>Grand Master</span><output id="value">100%</output></label>
+      <input id="master" type="range" min="0" max="100" step="1" value="100">
+      <div class="fader-scale" aria-hidden="true"><span>0</span><span>25</span><span>50</span><span>75</span><span>100</span></div>
+    </div>
+    <h2>Scenes</h2>
+    <div class="pads" id="scenes"></div>
+  </section>
+
+  <section id="pane-floor" class="tab-pane">
+    <div class="sel-bar">
+      <button id="sel-all">All</button>
+      <button id="sel-moving">Moving</button>
+      <button id="sel-none">None</button>
+      <span class="sel-info" id="sel-count">0 selected</span>
+    </div>
+    <div class="canvas-wrap">
+      <canvas id="floor"></canvas>
+    </div>
+    <p class="hint" id="floor-hint">Tap fixture to select. Hold 1.2s on empty floor to aim &amp; follow-spot drag.</p>
+    <h2>Pan / Tilt XY Pad</h2>
+    <div class="xy-wrap" id="xypad">
+      <div class="xy-cross-h"></div>
+      <div class="xy-cross-v"></div>
+      <span class="xy-lbl">Drag for relative Pan / Tilt</span>
+      <div class="xy-dot" id="xydot"></div>
+    </div>
+  </section>
+</main>
+
+<footer>Lumora by Khang Duy</footer>
+
+<script>
+const by=id=>document.getElementById(id);
+const key=location.hash.slice(1)||sessionStorage.getItem("desk");
+if(key)sessionStorage.setItem("desk",key);
+history.replaceState(null,"",location.pathname);
+const headers={"Authorization":"Bearer "+(key||""),"Content-Type":"application/json"};
+
+let latestState={stage:{w:12,d:8},fixtures:[],scenes:[]};
+let localSel=new Set();
+let lastScenesMark="";
+
+function syncMasterTrack(pct){
+  const clamped=Math.max(0,Math.min(100,Number(pct)||0));
+  by("master").style.setProperty("--val",clamped+"%");
+}
+syncMasterTrack(by("master").value);
+
+async function sendAction(data,doRefresh=true){
+  try{
+    const r=await fetch("/action",{method:"POST",headers,body:JSON.stringify(data)});
+    if(!r.ok)throw Error(await r.text());
+    if(doRefresh)await refresh();
+  }catch(e){
+    document.body.classList.remove("is-online","is-blackout");
+    document.body.classList.add("is-offline");
+    by("state").textContent=e.message;
+  }
+}
+
+// Top & Live buttons
+for(const b of document.querySelectorAll("[data-act]")){
+  b.onclick=()=>{
+    if(b.dataset.act==="tap"){
+      b.classList.add("pulse");
+      setTimeout(()=>b.classList.remove("pulse"),140);
+    }
+    sendAction({action:b.dataset.act});
+  };
+}
+by("master").onchange=e=>sendAction({action:"master",value:Number(e.target.value)/100});
+by("master").oninput=e=>{
+  by("value").textContent=e.target.value+"%";
+  syncMasterTrack(e.target.value);
+};
+
+// Tabs
+for(const tb of document.querySelectorAll("nav.tabs button")){
+  tb.onclick=()=>{
+    for(const o of document.querySelectorAll("nav.tabs button"))o.classList.toggle("active",o===tb);
+    by("pane-live").classList.toggle("active",tb.dataset.tab==="live");
+    by("pane-floor").classList.toggle("active",tb.dataset.tab==="floor");
+    if(tb.dataset.tab==="floor"){resizeCanvas();drawFloor();}
+  };
+}
+
+// Normalize stage & fixtures from /state
+function stageDims(){
+  const st=latestState.stage;
+  if(Array.isArray(st)&&st.length>=2)return {w:Number(st[0])||12,d:Number(st[1])||8};
+  if(st&&typeof st==="object")return {w:Number(st.w||st.width)||12,d:Number(st.d||st.depth)||8};
+  return {w:12,d:8};
+}
+function normFixtures(){
+  const arr=Array.isArray(latestState.fixtures)?latestState.fixtures:[];
+  return arr.map(f=>({
+    id:Number(f.id),
+    name:String(f.name||("#"+f.id)),
+    x:Number(f.x||0),
+    z:Number(f.z||0),
+    color:Array.isArray(f.color)&&f.color.length>=3?f.color:[255,215,150],
+    sel:Boolean(f.sel||f.selected),
+    moving:Boolean(f.moving||f.is_moving),
+    dim:typeof f.dim==="number"?f.dim:(typeof f.level==="number"?f.level:1)
+  }));
+}
+
+// Selection buttons
+function pushSelection(ids){
+  localSel=new Set(ids);
+  updateSelCount();
+  drawFloor();
+  sendAction({action:"select",ids:[...localSel]},false);
+}
+by("sel-all").onclick=()=>pushSelection(normFixtures().map(f=>f.id));
+by("sel-moving").onclick=()=>pushSelection(normFixtures().filter(f=>f.moving).map(f=>f.id));
+by("sel-none").onclick=()=>pushSelection([]);
+function updateSelCount(){
+  by("sel-count").textContent=localSel.size+" selected";
+}
+
+// 2D Floorplan Canvas
+const canvas=by("floor");
+const ctx=canvas.getContext("2d");
+let viewRect={ox:20,oy:20,rw:280,rh:220};
+
+function resizeCanvas(){
+  const dpr=Math.min(window.devicePixelRatio||1,2);
+  const w=canvas.clientWidth||320;
+  const h=canvas.clientHeight||296;
+  canvas.width=Math.round(w*dpr);
+  canvas.height=Math.round(h*dpr);
+  ctx.setTransform(dpr,0,0,dpr,0,0);
+}
+window.addEventListener("resize",()=>{resizeCanvas();drawFloor();});
+
+function worldToCanvas(x,z){
+  const {w,d}=stageDims();
+  return {
+    cx:viewRect.ox+(x/w+0.5)*viewRect.rw,
+    cy:viewRect.oy+(z/d+0.5)*viewRect.rh
+  };
+}
+function canvasToWorld(cx,cy){
+  const {w,d}=stageDims();
+  const nx=Math.max(-0.5,Math.min(0.5,(cx-viewRect.ox)/viewRect.rw-0.5));
+  const nz=Math.max(-0.5,Math.min(0.5,(cy-viewRect.oy)/viewRect.rh-0.5));
+  return {x:+(nx*w).toFixed(3),z:+(nz*d).toFixed(3)};
+}
+
+// Hold-to-aim state (1.2s amber ring -> follow-spot drag)
+const HOLD_MS=1200;
+let holdState=null; // {pointerId, cx, cy, startMs, aiming, raf}
+let lastAimSent=0;
+
+function sendAimThrottled(cx,cy,force=false){
+  const now=performance.now();
+  if(!force&&now-lastAimSent<45)return;
+  lastAimSent=now;
+  const pt=canvasToWorld(cx,cy);
+  sendAction({action:"aim",x:pt.x,z:pt.z},false);
+}
+
+function drawFloor(){
+  const cw=canvas.clientWidth||320;
+  const ch=canvas.clientHeight||296;
+  ctx.clearRect(0,0,cw,ch);
+
+  const {w,d}=stageDims();
+  const pad=22;
+  const scale=Math.min((cw-pad*2)/w,(ch-pad*2)/d);
+  const rw=w*scale,rh=d*scale;
+  const ox=(cw-rw)/2,oy=(ch-rh)/2;
+  viewRect={ox,oy,rw,rh};
+
+  // Anodized dark stage plot deck
+  ctx.fillStyle="#131519";
+  ctx.strokeStyle="#444b58";
+  ctx.lineWidth=1.5;
+  ctx.fillRect(ox,oy,rw,rh);
+  ctx.strokeRect(ox,oy,rw,rh);
+
+  // Calibrated meter grid
+  ctx.strokeStyle="rgba(242,244,248,0.065)";
+  ctx.lineWidth=1;
+  for(let gx=1;gx<w;gx++){
+    const x=ox+(gx/w)*rw;
+    ctx.beginPath();ctx.moveTo(x,oy);ctx.lineTo(x,oy+rh);ctx.stroke();
+  }
+  for(let gz=1;gz<d;gz++){
+    const y=oy+(gz/d)*rh;
+    ctx.beginPath();ctx.moveTo(ox,y);ctx.lineTo(ox+rw,y);ctx.stroke();
+  }
+
+  // Upstage / Front labels
+  ctx.fillStyle="rgba(158,164,176,0.72)";
+  ctx.font="700 10px ui-monospace,SFMono-Regular,Menlo,monospace";
+  ctx.textAlign="center";
+  ctx.fillText("UPSTAGE",ox+rw/2,oy+13);
+  ctx.fillText("FRONT / AUDIENCE",ox+rw/2,oy+rh-6);
+
+  // Fixtures with tight optical light halos
+  const fixtures=normFixtures();
+  for(const f of fixtures){
+    const {cx,cy}=worldToCanvas(f.x,f.z);
+    const isSel=localSel.has(f.id);
+    const r=f.moving?10:8;
+    const [cr,cg,cb]=f.color;
+    const dim=Math.max(0,Math.min(1,f.dim));
+
+    if(dim>0.04){
+      const haloR=r*(2.0+dim*1.1);
+      const halo=ctx.createRadialGradient(cx,cy,r*0.3,cx,cy,haloR);
+      halo.addColorStop(0,`rgba(${cr},${cg},${cb},${(0.30*dim).toFixed(3)})`);
+      halo.addColorStop(1,`rgba(${cr},${cg},${cb},0)`);
+      ctx.beginPath();
+      ctx.arc(cx,cy,haloR,0,Math.PI*2);
+      ctx.fillStyle=halo;
+      ctx.fill();
+    }
+
+    if(isSel){
+      ctx.beginPath();
+      ctx.arc(cx,cy,r+4,0,Math.PI*2);
+      ctx.strokeStyle="rgba(245,165,36,0.5)";
+      ctx.lineWidth=2;
+      ctx.stroke();
+    }
+
+    ctx.beginPath();
+    ctx.arc(cx,cy,r,0,Math.PI*2);
+    ctx.fillStyle=`rgba(${cr},${cg},${cb},${(0.24+0.76*dim).toFixed(3)})`;
+    ctx.fill();
+    ctx.lineWidth=isSel?2.5:1.4;
+    ctx.strokeStyle=isSel?"#ffc65a":"#6c7484";
+    ctx.stroke();
+    if(f.moving){
+      ctx.beginPath();
+      ctx.arc(cx,cy,3,0,Math.PI*2);
+      ctx.fillStyle="#f2f4f8";
+      ctx.fill();
+    }
+  }
+
+  // Animated 1.2s amber hold ring & active follow-spot reticle
+  if(holdState){
+    const elapsed=performance.now()-holdState.startMs;
+    const frac=Math.min(1,elapsed/HOLD_MS);
+    const {cx,cy}=holdState;
+    if(holdState.aiming){
+      ctx.fillStyle="rgba(245,165,36,0.16)";
+      ctx.beginPath();ctx.arc(cx,cy,22,0,Math.PI*2);ctx.fill();
+      ctx.strokeStyle="#ffc65a";
+      ctx.lineWidth=2.5;
+      ctx.beginPath();ctx.arc(cx,cy,22,0,Math.PI*2);ctx.stroke();
+      ctx.beginPath();ctx.moveTo(cx-28,cy);ctx.lineTo(cx+28,cy);ctx.moveTo(cx,cy-28);ctx.lineTo(cx,cy+28);ctx.stroke();
+    }else{
+      ctx.strokeStyle="rgba(245,165,36,0.28)";
+      ctx.lineWidth=4;
+      ctx.beginPath();ctx.arc(cx,cy,22,0,Math.PI*2);ctx.stroke();
+      ctx.strokeStyle="#f5a524";
+      ctx.beginPath();
+      ctx.arc(cx,cy,22,-Math.PI/2,-Math.PI/2+frac*Math.PI*2);
+      ctx.stroke();
+    }
+  }
+}
+
+function tickHold(){
+  if(!holdState)return;
+  const elapsed=performance.now()-holdState.startMs;
+  if(!holdState.aiming&&elapsed>=HOLD_MS){
+    holdState.aiming=true;
+    by("floor-hint").textContent="Follow-spot active — drag to aim selected moving heads.";
+    sendAimThrottled(holdState.cx,holdState.cy,true);
+  }
+  drawFloor();
+  if(holdState)holdState.raf=requestAnimationFrame(tickHold);
+}
+
+function cancelHold(){
+  if(holdState&&holdState.raf)cancelAnimationFrame(holdState.raf);
+  holdState=null;
+  by("floor-hint").textContent="Tap fixture to select. Hold 1.2s on empty floor to aim & follow-spot drag.";
+  drawFloor();
+}
+
+function hitFixture(cx,cy){
+  let best=null,bestD=22;
+  for(const f of normFixtures()){
+    const p=worldToCanvas(f.x,f.z);
+    const dist=Math.hypot(p.cx-cx,p.cy-cy);
+    if(dist<bestD){bestD=dist;best=f;}
+  }
+  return best;
+}
+
+canvas.addEventListener("pointerdown",e=>{
+  const rect=canvas.getBoundingClientRect();
+  const cx=e.clientX-rect.left,cy=e.clientY-rect.top;
+  const hit=hitFixture(cx,cy);
+  if(hit){
+    if(localSel.has(hit.id))localSel.delete(hit.id);
+    else localSel.add(hit.id);
+    pushSelection([...localSel]);
+    return;
+  }
+  canvas.setPointerCapture(e.pointerId);
+  holdState={pointerId:e.pointerId,cx,cy,startX:cx,startY:cy,startMs:performance.now(),aiming:false,raf:0};
+  holdState.raf=requestAnimationFrame(tickHold);
+});
+canvas.addEventListener("pointermove",e=>{
+  if(!holdState||e.pointerId!==holdState.pointerId)return;
+  const rect=canvas.getBoundingClientRect();
+  const cx=e.clientX-rect.left,cy=e.clientY-rect.top;
+  if(!holdState.aiming){
+    if(Math.hypot(cx-holdState.startX,cy-holdState.startY)>18){
+      cancelHold();
+      return;
+    }
+    holdState.cx=cx;holdState.cy=cy;
+  }else{
+    holdState.cx=cx;holdState.cy=cy;
+    sendAimThrottled(cx,cy,false);
+  }
+});
+canvas.addEventListener("pointerup",e=>{
+  if(holdState&&e.pointerId===holdState.pointerId)cancelHold();
+});
+canvas.addEventListener("pointercancel",()=>cancelHold());
+
+// Touch XY Pad (relative pan/tilt deltas)
+const xypad=by("xypad");
+const xydot=by("xydot");
+let padDrag=null;
+let lastPadSent=0;
+let accPan=0,accTilt=0;
+
+function flushPad(force=false){
+  const now=performance.now();
+  if(!force&&now-lastPadSent<45)return;
+  if(Math.abs(accPan)<1e-4&&Math.abs(accTilt)<1e-4)return;
+  const dp=+accPan.toFixed(4),dt=+accTilt.toFixed(4);
+  accPan=0;accTilt=0;lastPadSent=now;
+  sendAction({action:"pad",d_pan:dp,d_tilt:dt},false);
+}
+
+xypad.addEventListener("pointerdown",e=>{
+  xypad.setPointerCapture(e.pointerId);
+  const rect=xypad.getBoundingClientRect();
+  padDrag={id:e.pointerId,x:e.clientX,y:e.clientY};
+  xydot.style.left=(e.clientX-rect.left)+"px";
+  xydot.style.top=(e.clientY-rect.top)+"px";
+});
+xypad.addEventListener("pointermove",e=>{
+  if(!padDrag||e.pointerId!==padDrag.id)return;
+  const rect=xypad.getBoundingClientRect();
+  const dx=(e.clientX-padDrag.x)/Math.max(rect.width,1);
+  const dy=(e.clientY-padDrag.y)/Math.max(rect.height,1);
+  padDrag.x=e.clientX;padDrag.y=e.clientY;
+  accPan+=dx;accTilt-=dy;
+  const lx=Math.max(12,Math.min(rect.width-12,e.clientX-rect.left));
+  const ly=Math.max(12,Math.min(rect.height-12,e.clientY-rect.top));
+  xydot.style.left=lx+"px";
+  xydot.style.top=ly+"px";
+  flushPad(false);
+});
+function endPad(e){
+  if(!padDrag||e.pointerId!==padDrag.id)return;
+  flushPad(true);
+  padDrag=null;
+  xydot.style.left="50%";
+  xydot.style.top="50%";
+}
+xypad.addEventListener("pointerup",endPad);
+xypad.addEventListener("pointercancel",endPad);
+
+// State Polling
+async function refresh(){
+  try{
+    const r=await fetch("/state",{headers,cache:"no-store"});
+    if(!r.ok)throw Error(await r.text());
+    const s=await r.json();
+    if(!s.name)return;
+    latestState=s;
+    by("name").textContent=s.name;
+    const isBlack=Boolean(s.black);
+    document.body.classList.remove("is-offline");
+    document.body.classList.toggle("is-online",!isBlack);
+    document.body.classList.toggle("is-blackout",isBlack);
+    by("state").textContent=isBlack?"Blackout active":"Connected to Lumora";
+    by("black").classList.toggle("active",isBlack);
+    if(typeof s.bpm==="number"&&s.bpm>0)by("tap").textContent="Tap "+Math.round(s.bpm);
+    else by("tap").textContent="Tap";
+    by("autosound").classList.toggle("active",Boolean(s.auto_sound));
+    if(document.activeElement!==by("master")){
+      const pct=Math.round((s.master||0)*100);
+      by("master").value=pct;
+      by("value").textContent=pct+"%";
+      syncMasterTrack(pct);
+    }
+    if(Array.isArray(s.fixtures)){
+      const serverSel=s.fixtures.filter(f=>f.sel||f.selected).map(f=>Number(f.id));
+      localSel=new Set(serverSel);
+      updateSelCount();
+      if(by("pane-floor").classList.contains("active"))drawFloor();
+    }
+    const mark=JSON.stringify(s.scenes||[]);
+    if(mark!==lastScenesMark){
+      by("scenes").replaceChildren();
+      for(const item of (s.scenes||[])){
+        const b=document.createElement("button");
+        b.textContent=item[1];
+        b.style.setProperty("--c","rgb("+item[2].join(",")+")");
+        b.classList.toggle("active",Boolean(item[3]));
+        b.onclick=()=>sendAction({action:"scene",id:item[0]});
+        by("scenes").append(b);
+      }
+      lastScenesMark=mark;
+    }
+  }catch(e){
+    document.body.classList.remove("is-online","is-blackout");
+    document.body.classList.add("is-offline");
+    by("state").textContent=e.message;
+  }
+}
+
+resizeCanvas();
+refresh();
+setInterval(refresh,600);
+</script>
+</body>
+</html>

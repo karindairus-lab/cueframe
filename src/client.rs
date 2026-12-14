@@ -11,7 +11,7 @@ pub struct Drawing {
     pub(crate) rays: Vec<(render::light::Beam, V, f32, Option<V>, f32, Option<[V;4]>)>,
     masks: std::collections::BTreeMap<usize,String>,
     #[serde(skip)] custom_masks:std::collections::HashMap<u64,usize>,
-    images: Vec<([V; 3], f32, String)>,
+    images: Vec<([V; 3], f32, String, Vec<[f32; 2]>)>,
     #[serde(skip)]
     pub shell: bool,
 }
@@ -45,13 +45,13 @@ impl Drawing {
         }
         self.rays.push((export,end,radius,normal,span,gobo_quad));
     }
-    pub fn art(&mut self, p: V, u: V, v: V, art: &Artwork, brightness: f32) {
+    pub fn art_shaped(&mut self, p: V, u: V, v: V, art: &Artwork, brightness: f32, shape: crate::stage_tools::LedShape) {
         let mut png=Vec::new();
         let bytes:Vec<_>=art.rgb.iter().flatten().copied().collect();
         if image::codecs::png::PngEncoder::new(&mut png).write_image(&bytes, art.width as u32, art.height as u32, image::ExtendedColorType::Rgb8).is_ok() {
             let mut encoded=String::with_capacity(png.len()*2);
             for byte in png { let _=write!(encoded,"{byte:02x}"); }
-            self.images.push(([p,u,v],brightness,encoded));
+            self.images.push(([p,u,v],brightness,encoded,shape.uv_triangles()));
         }
     }
 }

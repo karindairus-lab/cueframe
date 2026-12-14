@@ -397,18 +397,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "460fbee9c2c2f33933d720630a6a0bac33ba7053db5344fac858d4b8952d77d5"
 
 [[package]]
-name = "cueframe"
-version = "0.1.2"
-dependencies = [
- "eframe",
- "getrandom",
- "image",
- "serde",
- "serde_json",
- "winit",
-]
-
-[[package]]
 name = "cursor-icon"
 version = "1.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1235,6 +1223,18 @@ name = "log"
 version = "0.4.35"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "5d15f86d12da44cd8d4ec3c73984537eb7f4cadcb9776a575a0a8a05ca11005c"
+
+[[package]]
+name = "lumora"
+version = "0.1.2"
+dependencies = [
+ "eframe",
+ "getrandom",
+ "image",
+ "serde",
+ "serde_json",
+ "winit",
+]
 
 [[package]]
 name = "malloc_buf"

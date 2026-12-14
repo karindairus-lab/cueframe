@@ -44,7 +44,7 @@ fn read_index(lib:&mut Catalog,index:&Value,origin:usize){
     }
 }
 impl Catalog{
-    /// Cueframe's own bundled offline library.
+    /// Lumora's own bundled offline library.
     pub fn installed()->Result<Self,String>{
         let mut lib=Self{origins:vec![Origin::Bundled],entries:vec![],brands:0,sources:vec![]};
         let index:Value=serde_json::from_slice(INDEX).map_err(|e|e.to_string())?;read_index(&mut lib,&index,0);
@@ -85,7 +85,16 @@ impl Catalog{
         let e=self.entries.get(index).ok_or("Choose a library fixture.")?;
         let file=self.json(e.origin,&format!("b/{}.json",e.shard))?;
         let mut profiles=vec![];for m in file.get(&e.id).and_then(|f|f["modes"].as_array()).ok_or("The fixture has no modes.")?{
-            if let Some(profile)=read_profile(&m["profile"]){profiles.push(profile)}
+            if let Some(mut profile)=read_profile(&m["profile"]){
+                if profile.manufacturer.is_empty() && !e.brand.is_empty(){profile.manufacturer=e.brand.clone();}
+                if profile.model_name.is_empty() && !e.model.is_empty(){profile.model_name=e.model.clone();}
+                if profile.gdtf_mode.is_empty(){
+                    if let Some(mn)=m["name"].as_str().map(str::trim).filter(|s|!s.is_empty()){
+                        profile.gdtf_mode=mn.to_owned();
+                    }
+                }
+                profiles.push(profile)
+            }
         }if profiles.is_empty(){Err("No supported mode in this fixture.".into())}else{Ok(profiles)}
     }
 }
@@ -119,6 +128,51 @@ pub fn read_profile(p:&Value)->Option<Profile>{
     if let Some(ranges)=channels.iter().zip(&attrs).find(|(_,a)|a.as_str()=="prism").and_then(|(c,_)|c["ranges"].as_array()){
         profile.prism_on=ranges.iter().filter(|r|r["kind"]=="on").filter_map(|r|Some([r["from"].as_u64()?.min(255) as u8,r["to"].as_u64()?.min(255) as u8])).collect();
     }
+    profile.frost_range=p["frostRange"].as_array().and_then(|arr|{
+        if arr.len()!=2{return None}
+        let from=arr[0].as_u64()?.min(255) as u8;
+        let to=arr[1].as_u64()?.min(255) as u8;
+        (from<=to).then_some([from,to])
+    });
+    profile.lamp_on=p["lampOn"].as_u64().map(|v|v.min(255) as u8);
+    profile.lamp_off=p["lampOff"].as_u64().map(|v|v.min(255) as u8);
+    profile.reset_val=p["resetVal"].as_u64().map(|v|v.min(255) as u8);
+    if let Some(arr)=p["rainbowValues"].as_array(){
+        profile.rainbow_vals=arr.iter().filter_map(|item|{
+            let a=item.as_array()?;if a.len()<3{return None}
+            Some((a[0].as_str()?.to_owned(),a[1].as_u64()?.min(512) as u16,a[2].as_u64()?.min(255) as u8))
+        }).collect();
+    }
+    if let Some(arr)=p["ringSlots"].as_array(){
+        profile.ring_slots=arr.iter().filter_map(|item|{
+            let a=item.as_array()?;if a.len()<2{return None}
+            Some((a[0].as_u64()?.min(255) as u8,a[1].as_str()?.to_owned()))
+        }).collect();
+    }
+    if let Some(arr)=p["autoPrograms"].as_array(){
+        profile.auto_programs=arr.iter().filter_map(|item|{
+            let a=item.as_array()?;if a.len()<2{return None}
+            Some((a[0].as_u64()?.min(255) as u8,a[1].as_u64()?.min(255) as u8))
+        }).collect();
+    }
+    if let Some(arr)=p["speedLinks"].as_array(){
+        profile.speed_links=arr.iter().filter_map(|item|{
+            let a=item.as_array()?;if a.len()<2{return None}
+            Some((a[0].as_u64()?.min(512) as u16,a[1].as_u64()?.min(512) as u16))
+        }).collect();
+    }
+    if let Some(arr)=p["macros"].as_array(){
+        profile.macros=arr.iter().filter_map(|item|{
+            let a=item.as_array()?;if a.len()<2{return None}
+            Some((a[0].as_u64()?.min(255) as u8,a[1].as_str()?.to_owned()))
+        }).collect();
+    }
+    if let Some(s)=p["manufacturer"].as_str().map(str::trim).filter(|s|!s.is_empty()){profile.manufacturer=s.to_owned();}
+    if let Some(s)=p["model_name"].as_str().map(str::trim).filter(|s|!s.is_empty()){profile.model_name=s.to_owned();}
+    if let Some(s)=p["gdtf_mode"].as_str().map(str::trim).filter(|s|!s.is_empty()){profile.gdtf_mode=s.to_owned();}
+    if let Some(s)=p["fixture_type_id"].as_str().map(str::trim).filter(|s|!s.is_empty()){profile.fixture_type_id=s.to_owned();}
+    if let Some(s)=p["gdtf_spec"].as_str().map(str::trim).filter(|s|!s.is_empty()){profile.gdtf_spec=s.to_owned();}
+    profile.unverified|=p["unverified"].as_bool().unwrap_or(false);
     profile.labels=channels.iter().enumerate().map(|(i,c)|c["label"].as_str().unwrap_or(&attrs[i]).to_string()).collect();profile.channels=attrs;Some(profile)
 }
 
@@ -140,5 +194,37 @@ pub fn restore_beam_modes(show:&mut crate::model::Show) {
         if mode.kind!="Beam" || matches.next().is_some(){continue}
         p.kind=mode.kind.clone();p.gobos=mode.gobos.clone();
         if p.prism_on.is_empty(){p.prism_on.clone_from(&mode.prism_on);}
+    }
+}
+
+#[cfg(test)]
+mod catalog_extension_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn catalog_modes_populate_identity_and_preserve_extended_profile_invariants() {
+        let lib = Catalog::installed().expect("bundled catalog");
+        let modes = lib.modes(0).expect("first fixture modes");
+        let p = &modes[0];
+        assert!(!p.manufacturer.is_empty());
+        assert!(!p.model_name.is_empty());
+        assert!(p.channel_functions.is_empty());
+        assert!(p.geometries.is_empty());
+        assert!(p.cells().is_empty());
+        assert!(p.validate_startup_safety().is_ok());
+
+        let raw = read_profile(&json!({
+            "name": "Raw Mode",
+            "manufacturer": "Acme",
+            "model_name": "Spot 200",
+            "gdtf_mode": "16ch",
+            "channels": [{"attr": "dimmer", "default": 0}, {"attr": "red", "default": 255}]
+        }))
+        .expect("read_profile");
+        assert_eq!(raw.manufacturer, "Acme");
+        assert_eq!(raw.model_name, "Spot 200");
+        assert_eq!(raw.gdtf_mode, "16ch");
+        assert!(raw.validate_extensions().is_ok());
     }
 }
