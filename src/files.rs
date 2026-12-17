@@ -2,25 +2,62 @@ use crate::model::*;
 use std::{collections::{BTreeMap,BTreeSet}, fs::{self,OpenOptions},io::Write,path::{Path,PathBuf}};
 type Result<T>=std::result::Result<T,String>;
 pub fn atomic(path:&Path,bytes:&[u8])->Result<()>{
+    write_atomic(path,bytes,false).map_err(|e|e.to_string())
+}
+fn write_atomic(path:&Path,bytes:&[u8],new_only:bool)->std::io::Result<()>{
     let parent=path.parent().filter(|p|!p.as_os_str().is_empty()).unwrap_or(Path::new("."));
-    if !parent.is_dir(){return Err("The destination folder does not exist.".into())}
-    let file=path.file_name().ok_or("Choose a file name.")?.to_string_lossy();
+    if !parent.is_dir(){return Err(std::io::Error::other("The destination folder does not exist."))}
+    let file=path.file_name().ok_or_else(||std::io::Error::other("Choose a file name."))?.to_string_lossy();
     let mut pair=None;
     for index in 0..60{let tmp=parent.join(format!(".{file}.{}.{}.part",std::process::id(),index));
-        match OpenOptions::new().write(true).create_new(true).open(&tmp){Ok(f)=>{pair=Some((tmp,f));break},Err(e) if e.kind()==std::io::ErrorKind::AlreadyExists=>continue,Err(e)=>return Err(e.to_string())}}
-    let (tmp,mut f)=pair.ok_or("Could not create a temporary save file.")?;
-    let result=(||{f.write_all(bytes)?;f.sync_all()?;drop(f);fs::rename(&tmp,path)})();if result.is_err(){let _=fs::remove_file(&tmp);}result.map_err(|e:std::io::Error|e.to_string())
+        match OpenOptions::new().write(true).create_new(true).open(&tmp){Ok(f)=>{pair=Some((tmp,f));break},Err(e) if e.kind()==std::io::ErrorKind::AlreadyExists=>continue,Err(e)=>return Err(e)}}
+    let (tmp,mut f)=pair.ok_or_else(||std::io::Error::other("Could not create a temporary save file."))?;
+    let result=(||{
+        f.write_all(bytes)?;
+        f.sync_all()?;
+        drop(f);
+        // Link, rather than a check followed by rename, makes concurrent version saves exclusive.
+        if new_only {fs::hard_link(&tmp,path)} else {fs::rename(&tmp,path)}
+    })();
+    if new_only || result.is_err(){let _=fs::remove_file(&tmp);}
+    result
 }
-fn show_bytes(s: &Show) -> Result<Vec<u8>> {
+
+pub fn save_version(base:&Path,show:&Show)->Result<(PathBuf,Show)>{
+    let bytes=show_bytes(show,SHOW_LIMIT)?;
+    let name=base.file_stem().unwrap_or_default().to_string_lossy();
+    let stem=name.rsplit_once(" - v").filter(|(_,v)|v.len()>=2 && v.bytes().all(|b|b.is_ascii_digit())).map_or(name.as_ref(),|(s,_)|s);
+    for n in 2..=9999 {
+        let path=base.with_file_name(format!("{stem} - v{n:02}.lumora"));
+        if path==base || path.exists(){continue;}
+        match write_atomic(&path,&bytes,true) {
+            Err(e) if e.kind()==std::io::ErrorKind::AlreadyExists=>continue,
+            Err(e)=>return Err(format!("Cannot write a separate show version. {e}")),
+            Ok(())=> {
+                let (loaded,_)=open(&path).map_err(|e|format!("Cannot verify {}. {e}",path.display()))?;
+                return Ok((path,loaded))
+            }
+        }
+    }
+    Err("No unused version name available.".into())
+}
+const SHOW_LIMIT: usize = 96 * 1024 * 1024;
+fn show_bytes(s: &Show, limit:usize) -> Result<Vec<u8>> {
     validate(s)?;
     for p in &s.profiles { p.validate_startup_safety()?; }
     let mut bytes = serde_json::to_vec_pretty(s).map_err(|e| e.to_string())?;
+    if bytes.len() >= limit {
+        // A large, multi-lane show may fit the reader's size limit without indentation.
+        bytes.clear();
+        serde_json::to_writer(&mut bytes,s).map_err(|e|e.to_string())?;
+        if bytes.len() >= limit {return Err("The show exceeds the 96 MB file limit.".into());}
+    }
     bytes.push(b'\n');
     Ok(bytes)
 }
-pub fn save(path:&Path,s:&Show)->Result<()>{atomic(path,&show_bytes(s)?)}
+pub fn save(path:&Path,s:&Show)->Result<()>{atomic(path,&show_bytes(s,SHOW_LIMIT)?)}
 pub fn open(path:&Path)->Result<(Show,Option<Vec<String>> )>{
-    if fs::metadata(path).map_err(|e|e.to_string())?.len()>96*1024*1024{return Err("The show exceeds the 96 MB file limit.".into())}
+    if fs::metadata(path).map_err(|e|e.to_string())?.len()>SHOW_LIMIT as u64{return Err("The show exceeds the 96 MB file limit.".into())}
     let bytes=fs::read(path).map_err(|e|e.to_string())?;let value:serde_json::Value=serde_json::from_slice(&bytes).map_err(|e|e.to_string())?;
     let original=value["fixtures"].is_array() && value["scenes"].is_array() &&
         (value["version"].as_u64()==Some(2) || value["version"].as_u64()==Some(1) && (value["cues"].is_object()||value["fixtures"].as_array().is_some_and(|f|f.iter().any(|v|v["profileId"].is_string()))));
@@ -61,6 +98,15 @@ pub fn validate(s:&Show)->Result<()>{
     for sc in &s.scenes{if sc.id==0||!ids.insert(sc.id)||sc.page>=s.pages.len()||sc.looks.keys().any(|id|!lamps.contains(id))||sc.fade<0.||!(0.0..=1.).contains(&sc.level)||sc.chase.mode>3||sc.chase.steps.len()>128||!(0.05..=120.).contains(&sc.chase.seconds)||!(0.25..=16.).contains(&sc.chase.beats)||!(0.0..=1.).contains(&sc.chase.crossfade)||sc.chase.steps.iter().any(|st|!(0.5..=4.).contains(&st.length)||st.looks.keys().any(|id|!lamps.contains(id))){return Err("A scene contains invalid references or timing.".into())}scene_ids.insert(sc.id);}
     for pr in &s.presets{if pr.id==0||!ids.insert(pr.id)||pr.looks.keys().any(|id|!lamps.contains(id)){return Err("A preset contains invalid references.".into())}}
     if s.programmer.keys().any(|id|!lamps.contains(id))||s.groups.iter().any(|g|!(0.0..=1.).contains(&g.level)||g.fixtures.iter().any(|id|!lamps.contains(id)))||s.cues.iter().any(|c|(c.action==CueAction::Look&&!scene_ids.contains(&c.scene))||c.haze.is_some_and(|x|!(0.0..=1.).contains(&x))||c.track>=s.tracks.len()||c.at<0.||c.fade<0.||!c.out_fade.is_none_or(|v|v>=0.)||c.delay<0.||c.hold<0.){return Err("A cue, group or programmer entry has an invalid reference.".into())}
+    let mut slot_ids=BTreeSet::new();
+    for slot in &s.media_slots {
+        if !slot_ids.insert(slot.id) || slot.cues.iter().any(|c| c.track>=s.tracks.len() ||
+            (c.action==CueAction::Look && !scene_ids.contains(&c.scene)) ||
+            c.at<0. || c.delay<0. || c.fade<0. || c.hold<0.) {
+            return Err(format!("Invalid cue or duplicate media ID in {}.",slot.name));
+        }
+    }
+    if s.active_media_slot.is_some_and(|id|!slot_ids.contains(&id)){return Err("Active media is missing.".into());}
     if s.next_id<=*ids.last().unwrap_or(&0)||s.next_id==u32::MAX{return Err("Invalid project ID counter.".into())}
     let p=&s.pixels;if p.cols==0||p.rows==0||p.cols>64||p.rows>64||p.image_w.checked_mul(p.image_h)!=Some(p.image.len())||p.image.len()>512*512{return Err("Invalid pixel map.".into())}
     if s.layouts.len()>32||s.layouts.iter().any(|l|l.positions.values().any(|p|!p[0].is_finite()||!p[1].is_finite())){return Err("Invalid 2D layout.".into())}
@@ -1043,7 +1089,7 @@ pub fn export_acceptance_pack(out_dir: &Path) -> Result<Vec<PathBuf>> {
         files.push((name, bytes));
     }
     files.extend([
-        ("acceptance_rig.lumora".into(), show_bytes(&show)?),
+        ("acceptance_rig.lumora".into(), show_bytes(&show,SHOW_LIMIT)?),
         ("acceptance_rig.mvr".into(), mvr),
         ("acceptance_patch_report.txt".into(), console_patch_report(&show).into_bytes()),
         ("acceptance_lighting_plot.pdf".into(), crate::pdf_plot::export_pdf(&show)),
@@ -1065,7 +1111,15 @@ pub fn export_acceptance_pack(out_dir: &Path) -> Result<Vec<PathBuf>> {
 
 pub fn app_support_dir()->std::path::PathBuf{
     let home=std::env::var_os("HOME").map(std::path::PathBuf::from).unwrap_or_else(std::env::temp_dir);
-    #[cfg(target_os="macos")]{home.join("Library").join("Application Support").join("Lumora")}
+    #[cfg(target_os="macos")]{
+        let name=match option_env!("LUMORA_TIMECODE_PREVIEW"){
+            Some("1")=>"Lumora Timecode",
+            Some("genre")=>"Lumora Motion",
+            Some("geometry")=>"Lumora Geometry",
+            _=>"Lumora",
+        };
+        home.join("Library").join("Application Support").join(name)
+    }
     #[cfg(not(target_os="macos"))]{home.join(".lumora")}
 }
 
@@ -1135,6 +1189,17 @@ pub fn list_backups()->Vec<(String,std::path::PathBuf)>{
 mod wave2_files_tests {
     use super::*;
     use crate::checks::Scratch;
+
+    #[test]
+    fn oversized_pretty_show_falls_back_to_compact_json_within_the_read_limit() {
+        let show = Show::demo();
+        let size = serde_json::to_vec(&show).unwrap().len();
+        let bytes = show_bytes(&show, size + 1).unwrap();
+        assert_eq!(bytes.len(), size + 1);
+        let reopened: Show = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(reopened.cues, show.cues);
+        assert!(show_bytes(&show, size).is_err());
+    }
 
     #[test]
     fn p23_mvr_diff_reimport_preserves_ids_cues_groups_presets_and_handles_swap_and_conflict() {

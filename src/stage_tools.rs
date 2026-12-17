@@ -359,6 +359,8 @@ pub struct Finish {
     pub video_loop: bool,
     #[serde(default = "default_one_f32", skip_serializing_if = "is_one_f32")]
     pub video_speed: f32,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub video_sync_playhead: bool,
     #[serde(default = "default_imag_pos", skip_serializing_if = "is_default_imag_pos")]
     pub imag_cam_pos: [f32; 3],
     #[serde(default = "default_imag_target", skip_serializing_if = "is_default_imag_target")]
@@ -397,6 +399,7 @@ impl Default for Finish {
             video_path: String::new(),
             video_loop: true,
             video_speed: 1.0,
+            video_sync_playhead: false,
             imag_cam_pos: default_imag_pos(),
             imag_cam_target: default_imag_target(),
             imag_fov_deg: default_imag_fov(),

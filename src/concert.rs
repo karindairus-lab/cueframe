@@ -549,8 +549,9 @@ impl Show {
             ..Default::default()
         });
         let p_beam_prism = make_preset("Prism 8-Facet", PresetKind::Beam, &|_, _, _| Program {
-            gobo: 66,
             prism: 210,
+            prism_rays: Some(8),
+            prism_spread: Some(18.),
             prism_rot: 42,
             frost: 0,
             ..Default::default()

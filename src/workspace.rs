@@ -512,10 +512,203 @@ impl Desk {
 
     fn show_ai_audio_deck(&mut self, ui: &mut Ui, pad_h: f32) {
         use crate::{audio_in::Genre, auto_show::AiStyle};
-        ScrollArea::both().id_salt("show_ai_audio_scroll").show(ui, |ui| {
-            ui.horizontal_top(|ui| {
-                ui.spacing_mut().item_spacing.x = 8.;
+        ScrollArea::vertical().id_salt("show_ai_audio_scroll").show(ui, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = vec2(8., 8.);
                 let col_h = (pad_h - 4.).max(88.);
+
+                // Card 0: Live Auto-Show Director (Wave 5)
+                Frame::new()
+                    .fill(CARD)
+                    .stroke(Stroke::new(1_f32, EDGE))
+                    .corner_radius(crate::ui_kit::HIG_RADIUS)
+                    .inner_margin(Margin::symmetric(10, 7))
+                    .show(ui, |ui| {
+                        use crate::auto_director::{AutoSourceMode, VibePreset};
+                        use crate::visual_sync::LedSyncMode;
+                        let lang = self.lang;
+                        ui.set_min_height(col_h);
+                        ui.set_max_width(295.);
+                        cap(ui, crate::i18n::tr(lang, "LIVE AUTO DIRECTOR"));
+                        ui.add_space(3.);
+                        ui.horizontal(|ui| {
+                            let on = self.auto_director.enabled;
+                            let chip_lbl = if on {
+                                format!("{} · ON", crate::i18n::tr(lang, "Auto Director"))
+                            } else {
+                                format!("{} · OFF", crate::i18n::tr(lang, "Auto Director"))
+                            };
+                            if crate::ui_kit::chip(ui, &chip_lbl, on, Some(if on { OK } else { ACCENT })).clicked() {
+                                self.auto_director.enabled = !on;
+                                if self.auto_director.enabled
+                                    && matches!(
+                                        self.auto_director.source_mode,
+                                        AutoSourceMode::LiveAudio
+                                            | AutoSourceMode::HybridAudioAndLed
+                                            | AutoSourceMode::TrackRecognition
+                                    )
+                                    && !self.audio_in.listening
+                                {
+                                    self.audio_in.start();
+                                }
+                            }
+                            let src_lbl = match self.auto_director.source_mode {
+                                AutoSourceMode::LiveAudio => crate::i18n::tr(lang, "Audio In"),
+                                AutoSourceMode::LedVisualOnly => crate::i18n::tr(lang, "LED Visual"),
+                                AutoSourceMode::HybridAudioAndLed => crate::i18n::tr(lang, "Hybrid"),
+                                AutoSourceMode::TrackRecognition => crate::i18n::tr(lang, "Track Sync"),
+                            };
+                            ComboBox::from_id_salt("auto_director_src")
+                                .width(100.)
+                                .selected_text(src_lbl)
+                                .show_ui(ui, |ui| {
+                                    for (mode, key) in [
+                                        (AutoSourceMode::LiveAudio, "Audio In"),
+                                        (AutoSourceMode::LedVisualOnly, "LED Visual"),
+                                        (AutoSourceMode::HybridAudioAndLed, "Hybrid"),
+                                        (AutoSourceMode::TrackRecognition, "Track Sync"),
+                                    ] {
+                                        ui.selectable_value(
+                                            &mut self.auto_director.source_mode,
+                                            mode,
+                                            crate::i18n::tr(lang, key),
+                                        );
+                                    }
+                                });
+                        });
+                        ui.add_space(3.);
+                        // LiveMusicalState badge + Build Tension bar + 3 LED Swatches
+                        ui.horizontal(|ui| {
+                            let mstate = self.audio_in.analyzer.musical_state;
+                            let state_col = match mstate {
+                                crate::audio_in::LiveMusicalState::DropImpact
+                                | crate::audio_in::LiveMusicalState::DropSustain => ALERT,
+                                crate::audio_in::LiveMusicalState::Build => WARN,
+                                crate::audio_in::LiveMusicalState::Groove => OK,
+                                crate::audio_in::LiveMusicalState::Breakdown
+                                | crate::audio_in::LiveMusicalState::Calm => INFO,
+                                _ => MUTED,
+                            };
+                            badge(ui, state_col, mstate.label());
+                            let tension = self.audio_in.analyzer.build_tension.clamp(0.0, 1.0);
+                            let (tr_rect, _) = ui.allocate_exact_size(vec2(60., 11.), Sense::hover());
+                            let tp = ui.painter_at(tr_rect);
+                            tp.rect_filled(tr_rect, 2.5, SUNK);
+                            if tension > 0.01 {
+                                tp.rect_filled(
+                                    Rect::from_min_size(tr_rect.min, vec2(tr_rect.width() * tension, tr_rect.height())),
+                                    2.5,
+                                    if tension > 0.75 { ALERT } else { WARN },
+                                );
+                            }
+                            tp.rect_stroke(tr_rect, 2.5, Stroke::new(1_f32, EDGE), StrokeKind::Inside);
+                            for rgb in [
+                                self.visual_features.primary_rgb,
+                                self.visual_features.secondary_rgb,
+                                self.visual_features.accent_rgb,
+                            ] {
+                                let (sw, _) = ui.allocate_exact_size(vec2(12., 12.), Sense::hover());
+                                let sp = ui.painter_at(sw);
+                                sp.rect_filled(sw, 2.0, Color32::from_rgb(rgb[0], rgb[1], rgb[2]));
+                                sp.rect_stroke(sw, 2.0, Stroke::new(1_f32, EDGE), StrokeKind::Inside);
+                            }
+                        });
+                        ui.add_space(3.);
+                        // LedSyncMode + Auto Haze
+                        ui.horizontal(|ui| {
+                            let led_lbl = match self.ai_cfg.led_sync_mode {
+                                LedSyncMode::Off => crate::i18n::tr(lang, "Off"),
+                                LedSyncMode::PaletteOnly => crate::i18n::tr(lang, "Palette"),
+                                LedSyncMode::SpatialZones => crate::i18n::tr(lang, "Spatial"),
+                                LedSyncMode::FullPixelAndAmbience => crate::i18n::tr(lang, "Full Pixel"),
+                            };
+                            ComboBox::from_id_salt("auto_director_led_sync")
+                                .width(100.)
+                                .selected_text(led_lbl)
+                                .show_ui(ui, |ui| {
+                                    for (m, key) in [
+                                        (LedSyncMode::Off, "Off"),
+                                        (LedSyncMode::PaletteOnly, "Palette"),
+                                        (LedSyncMode::SpatialZones, "Spatial"),
+                                        (LedSyncMode::FullPixelAndAmbience, "Full Pixel"),
+                                    ] {
+                                        ui.selectable_value(&mut self.ai_cfg.led_sync_mode, m, crate::i18n::tr(lang, key));
+                                    }
+                                });
+                            if ui
+                                .checkbox(&mut self.ai_cfg.auto_haze, crate::i18n::tr(lang, "Auto Haze"))
+                                .on_hover_text(crate::i18n::tr(
+                                    lang,
+                                    "Auto Haze uses only Fog/Hazer machines (bounded <= 3.5s burst, >= 18s cooldown) and never touches Pyro or Laser.",
+                                ))
+                                .changed()
+                            {
+                                self.auto_director.directive.auto_haze = self.ai_cfg.auto_haze;
+                            }
+                        });
+                        ui.add_space(2.);
+                        // Quick VibePreset selector + Track Sync status line
+                        ui.horizontal(|ui| {
+                            let cur_preset = self.auto_director.active_preset.map(|p| p.label()).unwrap_or("Custom");
+                            let mut picked: Option<VibePreset> = None;
+                            ComboBox::from_id_salt("auto_director_preset")
+                                .width(130.)
+                                .selected_text(cur_preset)
+                                .show_ui(ui, |ui| {
+                                    for p in VibePreset::ALL {
+                                        if ui.selectable_label(self.auto_director.active_preset == Some(p), p.label()).clicked() {
+                                            picked = Some(p);
+                                        }
+                                    }
+                                });
+                            if let Some(p) = picked {
+                                self.auto_director.apply_preset(p, &mut self.ai_cfg);
+                            }
+                            ui.add(Label::new(RichText::new(&self.auto_director.status).size(11.).color(MUTED)).truncate());
+                            if ui.small_button(format!("{} →", crate::i18n::tr(lang, "Open Auto-Show Studio"))).clicked() {
+                                self.go_to(Screen::Cues);
+                                if self.show.music.is_some() {
+                                    self.tc.map_zoom = 1;
+                                    self.tc.monitor = true;
+                                }
+                            }
+                        });
+                        if !self.show.media_slots.is_empty() {
+                            ui.add_space(2.);
+                            ui.horizontal(|ui| {
+                                small(ui, crate::i18n::tr(lang, "Timecode"));
+                                let cur_name = self
+                                    .show
+                                    .active_media_slot
+                                    .and_then(|id| self.show.media_slots.iter().find(|s| s.id == id))
+                                    .map(|s| s.name.clone())
+                                    .unwrap_or_else(|| "Select media".into());
+                                let mut pick_slot: Option<u32> = None;
+                                ComboBox::from_id_salt("show_tc_media_slot")
+                                    .width(145.)
+                                    .selected_text(cur_name)
+                                    .show_ui(ui, |ui| {
+                                        for s in &self.show.media_slots {
+                                            if ui.selectable_label(self.show.active_media_slot == Some(s.id), &s.name).clicked() {
+                                                pick_slot = Some(s.id);
+                                            }
+                                        }
+                                    });
+                                if let Some(sid) = pick_slot {
+                                    self.select_media_slot(sid);
+                                }
+                                if self.tc_run {
+                                    if ui.small_button("⏹").on_hover_text(crate::i18n::tr(lang, "Pause clock")).clicked() {
+                                        self.pause_timecode();
+                                    }
+                                } else if let Some(sid) = self.show.active_media_slot.or_else(|| self.show.media_slots.first().map(|s| s.id)) {
+                                    if ui.small_button("▶ TC").on_hover_text(crate::i18n::tr(lang, "Run timecode for this media")).clicked() {
+                                        self.run_media_slot_timecode(sid);
+                                    }
+                                }
+                            });
+                        }
+                    });
 
                 // Card 1: Audio Source (Listen)
                 Frame::new()
@@ -525,8 +718,8 @@ impl Desk {
                     .inner_margin(Margin::symmetric(10, 7))
                     .show(ui, |ui| {
                         ui.set_min_height(col_h);
-                        ui.set_max_width(295.);
-                        cap(ui, "AUDIO SOURCE (LISTEN)");
+                        ui.set_max_width(265.);
+                        cap(ui, crate::i18n::tr(self.lang, "AUDIO SOURCE (LISTEN)"));
                         ui.add_space(3.);
                         ui.horizontal(|ui| {
                             if crate::ui_kit::button(ui, "Scan", crate::ui_kit::Prominence::Secondary)
@@ -640,8 +833,8 @@ impl Desk {
                     .inner_margin(Margin::symmetric(10, 7))
                     .show(ui, |ui| {
                         ui.set_min_height(col_h);
-                        ui.set_max_width(270.);
-                        cap(ui, "SOUND-TO-LIGHT (AL RITMO)");
+                        ui.set_max_width(245.);
+                        cap(ui, crate::i18n::tr(self.lang, "SOUND-TO-LIGHT (AL RITMO)"));
                         ui.add_space(3.);
                         ui.horizontal(|ui| {
                             let on = self.al_ritmo.enabled;
@@ -708,8 +901,8 @@ impl Desk {
                     .inner_margin(Margin::symmetric(10, 7))
                     .show(ui, |ui| {
                         ui.set_min_height(col_h);
-                        ui.set_max_width(250.);
-                        cap(ui, "AI SHOW GENERATOR");
+                        ui.set_max_width(215.);
+                        cap(ui, crate::i18n::tr(self.lang, "AI SHOW GENERATOR"));
                         ui.add_space(3.);
                         let mut trigger_style: Option<Option<AiStyle>> = None;
                         ui.horizontal(|ui| {
@@ -1020,8 +1213,23 @@ impl Desk {
     }
 
     pub(crate) fn stage_3d_canvas(&mut self, ui: &mut Ui, size: Vec2) {
+        self.stage_canvas(ui, size, false);
+    }
+
+    pub(crate) fn song_stage(&mut self, ui: &mut Ui) {
+        let avail=ui.available_size();
+        let width=avail.x.min(avail.y*16./9.).max(16.);
+        let saved=(self.camera,self.grid);
+        self.camera=crate::render::Camera::audience(&self.show.stage);
+        if self.tc.overhead {self.camera.pitch=0.46;}
+        self.grid=false;
+        ui.vertical_centered(|ui|self.stage_canvas(ui,vec2(width,width*9./16.),true));
+        (self.camera,self.grid)=saved;
+    }
+
+    fn stage_canvas(&mut self, ui: &mut Ui, size: Vec2, monitor:bool) {
         let ctx = ui.ctx().clone();
-        let (r, res) = ui.allocate_exact_size(size, Sense::click_and_drag());
+        let (r, res) = ui.allocate_exact_size(size, if monitor {Sense::hover()} else {Sense::click_and_drag()});
         let scale = ctx.pixels_per_point().min([1., 1., 1.25, 2.][self.quality]);
         let max_width=crate::render::PREVIEW_WIDTH[self.quality] as f32;
         let navigating = res.dragged() && (self.tool == 0 || res.dragged_by(PointerButton::Secondary)
@@ -1035,9 +1243,11 @@ impl Desk {
             self.drs_hold = 0;
         }
         let painter = ui.painter_at(r);
-        let prev_looks = self.preview_looks();
-        if !prev_looks.is_empty() {
-            self.live = prev_looks;
+        if !monitor {
+            let prev_looks = self.preview_looks();
+            if !prev_looks.is_empty() {
+                self.live = prev_looks;
+            }
         }
         if self.use_gpu && self.gpu.is_some() {
             let ppp = ctx.pixels_per_point().min([1., 1., 1.5, 2.][self.quality]);
@@ -1073,6 +1283,7 @@ impl Desk {
             if let Some(t) = &self.tex { painter.image(t.id(), r, Rect::from_min_max(Pos2::ZERO, pos2(1., 1.)), Color32::WHITE); }
         }
         painter.rect_stroke(r.shrink(0.5), RADIUS, Stroke::new(1_f32, EDGE), StrokeKind::Inside);
+        if monitor {return;}
         let screen = |p: [f32; 2]| r.min + vec2(p[0] * r.width(), p[1] * r.height());
         if let Some(frame) = &self.stage_frame {
             for f in &self.show.fixtures {
@@ -2022,7 +2233,7 @@ impl Desk {
             if crate::ui_kit::switch(ui, &mut prism_on, "Prism").changed() {
                 let v = if prism_on { on_value } else { 0 };
                 p.prism = v;
-                self.edit_lamps(|l| l.prism = v);
+                self.edit_lamps(|l| { l.prism = v; l.prism_sync = None; });
             }
             if prism_on {
                 small(ui, "Prism layout · 3D preview");
@@ -2036,10 +2247,10 @@ impl Desk {
                 let mut angle = o.prism_angle.unwrap_or_else(|| self.sel.first().and_then(|id| self.phases.get(id)).map_or(0., |phase| phase.prism)).to_degrees();
                 if crate::ui_kit::switch(ui, &mut locked, "Lock prism angle").changed() {
                     p.prism_angle = locked.then_some(angle);
-                    self.edit_lamps(|l| l.prism_angle = p.prism_angle);
+                    self.edit_lamps(|l| { l.prism_angle = p.prism_angle; l.prism_sync = None; });
                 }
                 let shown = format!("{angle:.0}°");
-                if locked && level(ui, "Prism angle", &mut angle, 0.0..=359., shown) { self.edit_lamps(|l| l.prism_angle = Some(angle)); }
+                if locked && level(ui, "Prism angle", &mut angle, 0.0..=359., shown) { self.edit_lamps(|l| { l.prism_angle = Some(angle); l.prism_sync = None; }); }
             }
         }
         if has("prismRotation") && (!prism_on || p.prism_angle.is_none()) {
@@ -2050,7 +2261,7 @@ impl Desk {
             if level(ui, "Prism rotation", &mut speed, 0.0..=1., shown) {
                 let byte = (speed * 255.).round() as u8;
                 p.prism_rot = byte;
-                self.edit_lamps(|l| l.prism_rot = byte);
+                self.edit_lamps(|l| { l.prism_rot = byte; l.prism_sync = None; });
             }
         }
         for (n, attr) in [("Frost", "frost"), ("Focus", "focus")] {

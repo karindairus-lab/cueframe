@@ -1,3 +1,4 @@
+mod music_map;
 use crate::{desk::*, mode::{Mode, Screen}, model::*, output::Protocol, style::*};
 use eframe::egui::*;
 use std::{collections::BTreeSet, path::{Path, PathBuf}};
@@ -923,21 +924,59 @@ impl Desk {
 
     fn append_cue(&mut self, id: u32) {
         if let Some(s) = self.show.scene(id) {
-            let t = self.show.cues.iter().map(|c| c.at + c.hold.max(c.fade)).fold(0., f32::max);
+            let t = self.show.cues.iter().map(Cue::end_time).fold(0., f32::max);
             self.show.cues.push(Cue { scene: id, name: s.name.clone(), at: snap(t, self.show.bpm, self.snap), fade: s.fade, hold: 5., follow: false, track: self.cue_track, timed: true, action: CueAction::Look, ..Default::default() });
         }
     }
 
+    fn timeline_duration(&self)->f32{
+        self.show.music.as_ref().map_or_else(
+            ||self.show.cues.iter().filter(|c|c.timed).map(Cue::end_time).fold(30.,f32::max),
+            |m|m.duration
+        ).clamp(0.01,86400.)
+    }
+
     pub fn cues_panel(&mut self, ui: &mut Ui) {
+        let lang=self.lang;
+        let tr=|key|crate::i18n::tr(lang,key);
+        if self.show.music.is_none() {self.tc.map_zoom=0;}
         ui.horizontal_wrapped(|ui| {
+            if self.tc.monitor || self.tc.map_zoom>0 {
+                if ui.button(tr("Edit cues")).clicked() {self.tc.monitor=false;self.tc.map_zoom=0;}
+                if self.tc.monitor {ui.toggle_value(&mut self.tc.overhead,tr("High angle"));}
+                let song=self.show.music.as_ref().and_then(|m| Path::new(&m.path).file_name())
+                    .map(|n|n.to_string_lossy()).unwrap_or_default();
+                ui.label(RichText::new("♫").color(ACCENT));
+                let selected=self.tc.preview.as_ref().map_or(self.cue,|frame|frame.cue);
+                let cue=selected.and_then(|i|self.show.cues.get(i)).map_or("",|c|c.name.trim_start_matches("[AI] "));
+                let room=ui.available_rect_before_wrap().width().max(1.);
+                ui.add_sized([(room*0.4).min(320.),24.],Label::new(RichText::new(song.as_ref()).strong()).truncate());
+                let rest=(ui.available_rect_before_wrap().width()-2.).max(1.);
+                let mut title=cue.to_owned();
+                let looks=self.tc.preview.as_ref().map_or(&self.live,|frame|&frame.looks);
+                let flyout_on=looks.values().any(|p|p.flyout.is_some());
+                let mut spinning=looks.values().filter(|p|p.dim>0.01 && p.prism_sync.is_some());
+                let mut extras=Vec::new();
+                if flyout_on {extras.push(tr("Flyout").to_owned());}
+                if let (Some(head),Some(track))=(spinning.next(),self.show.music.as_ref()) {
+                    let (_,rate)=head.prism_sync.unwrap().sample(track.beat_at(self.cursor()));
+                    if rate>0. && rate.is_finite() {
+                        extras.push(format!("Prism {} × {}  ·  {:.1} {}",1+spinning.count(),head.prism_rays.unwrap_or(8),1./rate,tr("beats/turn")));
+                    }
+                }
+                if !extras.is_empty() {
+                    let status=extras.join("  ·  ");
+                    title=if rest<350. || cue.is_empty(){status}else{format!("{cue}   ·   {status}")};
+                }
+                ui.add_sized([rest,24.],Label::new(RichText::new(title).color(INFO)).truncate());
+                return;
+            }
             heading(ui, "Cue list");
             ui.add_space(10.);
             if ui.button("‹ Back").clicked() { self.go(true); }
             if primary(ui, "GO ›").clicked() { self.go(false); }
-            if ui.button(if self.playing { "Pause cues" } else { "Play cues" }).clicked() {
-                self.playing = !self.playing;
-                self.tc_run = false;
-                if self.playing && self.cue.is_none() { self.fire_cue(0); }
+            if ui.button(if self.playing || self.transport_running() { tr("Pause cues") } else { tr("Play cues") }).clicked() {
+                self.toggle_cue_playback();
             }
             ui.checkbox(&mut self.auto_follow, "Auto follow");
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -955,30 +994,59 @@ impl Desk {
 
         crate::ui_kit::card_full(ui, |ui| {
             ui.horizontal_wrapped(|ui| {
-                ui.label(RichText::new(tc(self.playhead, self.show.fps)).monospace().size(24.).color(INFO));
+                let compact=ui.available_width()<920.;
+                if compact {ui.spacing_mut().item_spacing.x=4.;}
+                ui.label(RichText::new(tc(self.cursor(), self.show.fps)).monospace().size(if compact {17.} else {24.}).color(INFO));
                 ui.add_space(8.);
-                if ui.button(if self.tc_run { "Pause clock" } else { "Run timecode" }).clicked() {
-                    self.tc_run = !self.tc_run;
-                    self.playing = false;
+                let playing=self.transport_running();
+                let label=if playing{tr("Pause")}else if self.external.follow{tr("Resume follow")}else if compact{tr("▶ Play")}else{tr("▶ Play timecode")};
+                if ui.add_enabled(playing || self.track_job.is_none() || self.external.follow, Button::new(label)).clicked() {
+                    if playing { self.pause_timecode(); } else { self.play_timecode(false); }
                 }
-                if ui.add_enabled(self.gpu.is_some()&&self.rehearsal.is_none(),Button::new("Preview timeline…")).on_hover_text("Isolated 3D playback with seek. No output from the preview.").clicked(){
-                    match crate::rehearsal::Preview::start(self.show.clone(),self.camera,ui.ctx().clone()){
+                ui.selectable_value(&mut self.tc.live_seek, false, tr("Preview"))
+                    .on_hover_text("Scrub the 3D view. Apply to stage on Play.");
+                if self.external.follow{
+                    ui.label(RichText::new(format!("{} · {}",self.external.source.label(),tc(self.playhead,self.show.fps))).monospace().color(OK));
+                    if self.tc.preview.is_some() && ui.button(tr("Return to Live")).on_hover_text("Show the incoming clock again. Follow stays on.").clicked(){self.tc.preview=None;}
+                }else{
+                    ui.selectable_value(&mut self.tc.live_seek, true, "Live")
+                        .on_hover_text("Apply the destination to stage on release. Music stays paused.");
+                }
+                if self.show.music.is_some() && !self.external.follow {
+                    if ui.selectable_label(self.tc.monitor, "3D").on_hover_text(tr("Watch the stage with the song")).clicked(){
+                        self.tc.monitor=!self.tc.monitor;
+                    }
+                }else if ui.add_enabled(self.gpu.is_some()&&self.rehearsal.is_none(),Button::new(if compact {"3D…"}else{"Preview timeline…"})).on_hover_text("Isolated 3D playback with seek. No output from the preview.").clicked(){
+                    match crate::rehearsal::Preview::start_at(self.show.clone(),self.camera,ui.ctx().clone(),self.cursor() as f64){
                         Ok(view)=>self.rehearsal=Some(view),
                         Err(e)=>self.notify(e.to_string(),true)
                     }
                 }
-                if ui.button("Rewind").clicked() { self.playhead = 0.; self.cue = None; self.tc_run = false; }
-                if ui.add(DragValue::new(&mut self.playhead).range(0.0..=86400.).speed(0.1).suffix(" s")).changed() { self.player.stop(); }
-                ComboBox::from_id_salt("fps").selected_text(format!("{} fps", self.show.fps)).show_ui(ui, |ui| {
-                    for r in [24, 25, 30] { ui.selectable_value(&mut self.show.fps, r, format!("{r} fps")); }
-                });
-                ui.add(DragValue::new(&mut self.show.bpm).range(20.0..=400.).suffix(" BPM"));
-                if ui.button("Tap").clicked() { self.tap(); }
+                if self.show.music.is_some() && ui.selectable_label(self.tc.map_zoom>0,tr("Music map")).clicked() {
+                    self.tc.map_zoom=if self.tc.map_zoom==0 {1}else{0};
+                }
+                if ui.button(if compact {"⏮"}else{"Rewind"}).on_hover_text("Rewind").clicked() {
+                    self.preview_seek(0.,true);
+                }
+                let mut seconds=self.cursor();
+                let edit=ui.add(DragValue::new(&mut seconds).range(0.0..=86400.).speed(0.1).suffix(" s"));
+                if edit.changed() || edit.drag_stopped() {
+                    self.preview_seek(seconds,!edit.dragged());
+                }
+                if compact && self.tc.map_zoom>0 {return;}
+                let mut timing=|ui:&mut Ui|{
+                    ComboBox::from_id_salt("fps").selected_text(format!("{} fps", self.show.fps)).show_ui(ui, |ui| {
+                        for r in [24, 25, 30] { ui.selectable_value(&mut self.show.fps, r, format!("{r} fps")); }
+                    });
+                    ui.add(DragValue::new(&mut self.show.bpm).range(20.0..=400.).suffix(" BPM"));
+                    if ui.button("Tap").clicked() { self.tap(); }
+                };
+                if compact {ui.menu_button("BPM / fps",timing);} else {timing(ui);}
             });
+            if self.tc.map_zoom==1 {return;}
             ui.add_space(4.);
             // Visual Interactive Cue Timeline Strip
-            let total_dur = self.show.cues.iter().filter(|c| c.timed).map(|c| c.at + c.hold.max(c.fade)).fold(30.0f32, f32::max);
-            let total_dur = self.show.music.as_ref().map_or(total_dur, |m| total_dur.max(m.duration));
+            let total_dur = self.timeline_duration();
             let (tl_rect, tl_res) = ui.allocate_exact_size(vec2(ui.available_width(), 34.), Sense::click_and_drag());
             let p = ui.painter_at(tl_rect);
             p.rect_filled(tl_rect, RADIUS, SUNK);
@@ -992,10 +1060,11 @@ impl Desk {
                 }
                 sec += step_s;
             }
+            let mut marks=std::collections::BTreeMap::new();
             for (i, c) in self.show.cues.iter().enumerate() {
-                if !c.timed { continue; }
+                if !c.timed || c.at>total_dur { continue; }
                 let x = tl_rect.left() + (c.at / total_dur).clamp(0., 1.) * tl_rect.width();
-                let end_x = tl_rect.left() + ((c.at + c.hold.max(c.fade)) / total_dur).clamp(0., 1.) * tl_rect.width();
+                let end_x = tl_rect.left() + (c.end_time() / total_dur).clamp(0., 1.) * tl_rect.width();
                 let col = match c.action {
                     CueAction::Blackout { .. } => ALERT,
                     CueAction::Strobe { .. } => WARN,
@@ -1012,9 +1081,21 @@ impl Desk {
                 }
                 p.line_segment([pos2(x, tl_rect.top() + 2.), pos2(x, tl_rect.bottom() - 10.)], Stroke::new(if active { 2.5_f32 } else { 1.5_f32 }, col));
                 p.circle_filled(pos2(x, tl_rect.top() + 6.), if active { 4. } else { 3. }, col);
-                p.text(pos2(x + 5., tl_rect.top() + 3.), Align2::LEFT_TOP, format!("{:02}", i + 1), FontId::monospace(9.5), if active { Color32::WHITE } else { MUTED });
+                let frame=(c.at*self.show.fps as f32).round() as u32;
+                let mark=marks.entry(frame).or_insert((x,i+1,0,false));
+                mark.2+=1;
+                mark.3|=active;
             }
-            let ph_x = tl_rect.left() + (self.playhead / total_dur).clamp(0., 1.) * tl_rect.width();
+            // One label per frame. The lane view retains all individual cue numbers.
+            let mut next=tl_rect.right();
+            for &(x,first,count,active) in marks.values().rev(){
+                let label=if count>1{format!("{first:02}+{}",count-1)}else{format!("{first:02}")};
+                if x+8.+label.len() as f32*6.<=next{
+                    p.text(pos2(x+5.,tl_rect.top()+3.),Align2::LEFT_TOP,label,FontId::monospace(9.5),if active{INK}else{MUTED});
+                }
+                next=x;
+            }
+            let ph_x = tl_rect.left() + (self.cursor() / total_dur).clamp(0., 1.) * tl_rect.width();
             p.line_segment([pos2(ph_x, tl_rect.top()), pos2(ph_x, tl_rect.bottom())], Stroke::new(5_f32, INFO.gamma_multiply_u8(42)));
             p.line_segment([pos2(ph_x, tl_rect.top()), pos2(ph_x, tl_rect.bottom())], Stroke::new(2_f32, INFO));
             if let Some(hp) = tl_res.hover_pos().filter(|_| !tl_res.dragged()) {
@@ -1025,71 +1106,482 @@ impl Desk {
             p.rect_stroke(tl_rect, CornerRadius::same(5), Stroke::new(1_f32, EDGE), StrokeKind::Inside);
             if (tl_res.clicked() || tl_res.dragged()) && tl_res.interact_pointer_pos().is_some() {
                 let pos = tl_res.interact_pointer_pos().unwrap();
-                self.playhead = ((pos.x - tl_rect.left()) / tl_rect.width()).clamp(0., 1.) * total_dur;
-                self.player.stop();
-            }
+                self.preview_seek(((pos.x - tl_rect.left()) / tl_rect.width()).clamp(0., 1.) * total_dur,tl_res.clicked());
+            } else if tl_res.drag_stopped() { self.preview_seek(self.cursor(),true); }
         });
 
-        ui.collapsing("Reference audio & automatic timecode", |ui| {
-            ui.horizontal_wrapped(|ui| {
-                if ui.add_enabled(self.track_job.is_none(), Button::new("Load reference audio…")).clicked() { self.ask_file(FileAction::Music); }
-                if self.track_job.is_some() { ui.spinner(); small(ui, "Analysing track…"); }
-                if let Some(t) = &self.show.music { small(ui, format!("{}   ·   {:.2} BPM", Path::new(&t.path).file_name().unwrap_or_default().to_string_lossy(), t.bpm)); }
-            });
-            if let Some(t) = self.show.music.clone() {
-                let (r, res) = ui.allocate_exact_size(vec2(ui.available_width(), 42.), Sense::click());
-                let p = ui.painter_at(r);
-                p.rect_filled(r, RADIUS, LIFT);
-                for (i, amp) in t.waveform.iter().enumerate() {
-                    let x = r.left() + r.width() * i as f32 / t.waveform.len() as f32;
-                    let d = amp * 17.;
-                    p.line_segment([pos2(x, r.center().y - d), pos2(x, r.center().y + d)], Stroke::new(2_f32, ACCENT));
-                }
-                if res.clicked() { if let Some(pos) = res.interact_pointer_pos() { self.playhead = ((pos.x - r.left()) / r.width() * t.duration).max(0.); self.player.stop(); } }
+        if self.tc.map_zoom>0 {
+            self.music_map(ui);
+        }else if self.tc.monitor {
+            self.song_stage(ui);
+        }else if ui.available_height()<500. {
+            ScrollArea::vertical().id_salt("cue-body").show(ui,|ui|self.cue_body(ui));
+        }else{
+            self.cue_body(ui);
+        }
+    }
 
-                // Live 16-Band Audio Spectrum at current playhead
-                let bands = t.spectrum_at(self.playhead);
-                let (sr, _) = ui.allocate_exact_size(vec2(ui.available_width(), 34.), Sense::hover());
-                let sp = ui.painter_at(sr);
-                sp.rect_filled(sr, RADIUS, SUNK);
-                let bw = (sr.width() - 8.) / 16.0;
-                for (b, &val) in bands.iter().enumerate() {
-                    let h = (val.clamp(0., 1.) * (sr.height() - 6.)).max(1.5);
-                    let x0 = sr.left() + 4. + b as f32 * bw + 1.0;
-                    let bar = Rect::from_min_max(
-                        pos2(x0, sr.bottom() - 3. - h),
-                        pos2((x0 + bw - 2.0).max(x0 + 1.0), sr.bottom() - 3.),
-                    );
-                    let col = if val > 0.8 { WARN } else if b < 4 { ACCENT } else { INFO };
-                    sp.rect_filled(bar, 1.5, col);
-                }
-
-                ui.horizontal_wrapped(|ui| {
-                    ui.selectable_value(&mut self.music_sections, true, "Song sections");
-                    ui.selectable_value(&mut self.music_sections, false, "Fixed bars");
-                    if !self.music_sections { ui.add(DragValue::new(&mut self.every_bars).range(1..=32).suffix(" bars")); }
-                    ui.checkbox(&mut self.only_empty, "Untimed cues only");
-                    if ui.button("Set cue times").clicked() {
-                        let existing: Vec<_> = self.show.cues.iter().map(|c| c.timed.then_some(c.at)).collect();
-                        let times = t.assign(&existing, self.music_sections, self.every_bars, self.only_empty);
-                        let n = times.iter().flatten().count();
-                        for (c, v) in self.show.cues.iter_mut().zip(times) { if let Some(v) = v { c.at = v; c.timed = true; } }
-                        self.msg = format!("Placed {n} cues on the audio grid.");
-                        self.msg_error = false;
-                        self.status_time = self.time;
+    fn cue_body(&mut self, ui: &mut Ui) {
+        let lang = self.lang;
+        let tr=|key|crate::i18n::tr(lang,key);
+        CollapsingHeader::new(crate::i18n::tr(lang, "Reference audio & Auto-Show Studio"))
+            .id_salt("ref_audio_auto_show_studio")
+            .default_open(true)
+            .show(ui, |ui| {
+                // Leave room for the cue toolbar, column headings and two editable rows.
+                let studio_h = (ui.available_height() - 188.).clamp(195., 380.);
+                ScrollArea::vertical().id_salt("auto_show_studio_scroll").max_height(studio_h).show(ui, |ui| {
+                    if !self.show.media_slots.is_empty() {
+                        let slots_snap: Vec<(u32, String, f32, f32, usize, bool)> = self
+                            .show
+                            .media_slots
+                            .iter()
+                            .map(|s| {
+                                let cues_n = if self.show.active_media_slot == Some(s.id) {
+                                    self.show.cues.len()
+                                } else {
+                                    s.cues.len()
+                                };
+                                (s.id, s.name.clone(), s.track.bpm, s.track.duration, cues_n, s.track.has_video)
+                            })
+                            .collect();
+                        let mut select_slot: Option<u32> = None;
+                        let mut run_slot: Option<u32> = None;
+                        let mut del_slot: Option<u32> = None;
+                        ui.horizontal_wrapped(|ui| {
+                            cap(ui, crate::i18n::tr(lang, "Timecode Media"));
+                            for (sid, sname, sbpm, sdur, scues, has_vid) in slots_snap {
+                                let active = self.show.active_media_slot == Some(sid);
+                                let icon = if has_vid { "🎬" } else { "🎵" };
+                                let lbl = format!("{icon} {sname} ({sbpm:.0} BPM · {sdur:.0}s · {scues}c)");
+                                if crate::ui_kit::chip(ui, &lbl, active, active.then_some(INFO)).clicked() {
+                                    select_slot = Some(sid);
+                                }
+                                if ui.small_button("▶").on_hover_text(crate::i18n::tr(lang, "Run timecode for this media")).clicked() {
+                                    run_slot = Some(sid);
+                                }
+                                if ui.small_button("×").on_hover_text(crate::i18n::tr(lang, "Remove media slot")).clicked() {
+                                    del_slot = Some(sid);
+                                }
+                            }
+                        });
+                        if let Some(sid) = select_slot {
+                            self.select_media_slot(sid);
+                        }
+                        if let Some(sid) = run_slot {
+                            self.run_media_slot_timecode(sid);
+                        }
+                        if let Some(sid) = del_slot {
+                            self.remove_media_slot(sid);
+                        }
+                        ui.add_space(2.);
                     }
-                    if primary(ui, "✨ AI Auto-Program")
-                        .on_hover_text("Generate energy-matched AI scenes and timed cues across the reference track")
-                        .clicked()
-                    {
-                        let n = crate::auto_show::auto_program_timeline(&mut self.show, &t, &mut self.ai_cfg);
-                        self.dirty = true;
-                        self.force_redraw = true;
-                        self.notify(format!("AI Auto-Program generated {n} cues."), n == 0);
+                    ui.horizontal_wrapped(|ui| {
+                        if ui.add_enabled(self.track_job.is_none(), Button::new(crate::i18n::tr(lang, "Load Audio / Video…"))).clicked() {
+                            self.ask_file(FileAction::Music);
+                        }
+                        if self.track_job.is_some() { ui.spinner(); small(ui, tr("Analysing music and preparing cues…")); }
+                        if let Some(t) = self.show.music.clone() {
+                            small(ui, format!("{}   ·   {:.2} BPM", Path::new(&t.path).file_name().unwrap_or_default().to_string_lossy(), t.bpm));
+                            if t.has_video {
+                                let led_idx = self.show.stage.objects.iter().position(|o| o.kind == "LED wall")
+                                    .or_else(|| self.show.stage.objects.iter().position(|o| o.surface.led.is_some()));
+                                let mut synced = led_idx.is_some_and(|idx| {
+                                    let s = &self.show.stage.objects[idx].surface;
+                                    s.content == crate::stage_tools::Content::Video && s.video_path == t.path && s.video_sync_playhead
+                                });
+                                if ui.checkbox(&mut synced, crate::i18n::tr(lang, "Sync to LED Wall")).changed() {
+                                    if let Some(idx) = led_idx {
+                                        let obj = &mut self.show.stage.objects[idx];
+                                        if synced {
+                                            obj.surface.content = crate::stage_tools::Content::Video;
+                                            obj.surface.video_path = t.path.clone();
+                                            obj.surface.video_sync_playhead = true;
+                                            self.notify(crate::i18n::tr(lang, "Synced video to primary LED wall"), false);
+                                        } else {
+                                            obj.surface.video_sync_playhead = false;
+                                        }
+                                        self.dirty = true;
+                                        self.force_redraw = true;
+                                        self.geometry_revision += 1;
+                                    } else {
+                                        self.notify(crate::i18n::tr(lang, "No LED wall on stage"), true);
+                                    }
+                                }
+                            }
+                            if ui.button(crate::i18n::tr(lang, "Save to Setlist")).clicked() {
+                                self.auto_setlist.add_track(t.clone());
+                                #[cfg(not(test))]
+                                {
+                                    let _ = self.auto_setlist.save(&crate::auto_director::SetlistManager::default_path());
+                                }
+                                self.notify(crate::i18n::tr(lang, "Saved track to Auto Setlist"), false);
+                            }
+                            if ui.button(tr("Open Music Map + 3D")).clicked() {
+                                self.tc.map_zoom = 1;
+                                self.tc.monitor = true;
+                            }
+                        }
+                    });
+
+                    if let Some(t) = &self.show.music {
+                        let dur = t.duration.max(0.01);
+                        let (r, res) = ui.allocate_exact_size(vec2(ui.available_width(), 30.), Sense::click_and_drag());
+                        let p = ui.painter_at(r);
+                        p.rect_filled(r, RADIUS, SUNK);
+                        // Colored labeled_sections bands
+                        for sec in &t.labeled_sections {
+                            let x0 = r.left() + (sec.start_s / dur).clamp(0., 1.) * r.width();
+                            let x1 = r.left() + (sec.end_s / dur).clamp(0., 1.) * r.width();
+                            if x1 > x0 + 1. {
+                                let col=music_map::section_color(sec.kind);
+                                p.rect_filled(Rect::from_min_max(pos2(x0, r.top() + 1.), pos2(x1, r.bottom() - 1.)), 2.0, col.gamma_multiply_u8(36));
+                                if x1 - x0 > 28. {
+                                    p.text(pos2(x0 + 3., r.top() + 2.), Align2::LEFT_TOP, sec.kind.label(), FontId::proportional(9.5), col);
+                                }
+                            }
+                        }
+                        music_map::waveform(&p,r.shrink2(vec2(0.,5.)),&t.waveform,ACCENT);
+                        // Drop markers
+                        for &drop_s in &t.drops {
+                            let dx = r.left() + (drop_s / dur).clamp(0., 1.) * r.width();
+                            p.line_segment([pos2(dx, r.top()), pos2(dx, r.bottom())], Stroke::new(1.5_f32, ALERT));
+                            p.circle_filled(pos2(dx, r.top() + 4.), 3., ALERT);
+                        }
+                        // Visual scene cut ticks
+                        if let Some(vt) = &t.visual_timeline {
+                            for &cut_s in &vt.scene_cuts {
+                                let cx = r.left() + (cut_s / dur).clamp(0., 1.) * r.width();
+                                p.line_segment([pos2(cx, r.bottom() - 7.), pos2(cx, r.bottom())], Stroke::new(1.5_f32, INFO));
+                            }
+                        }
+                        let wf_ph_x = r.left() + (self.cursor() / dur).clamp(0., 1.) * r.width();
+                        p.line_segment([pos2(wf_ph_x, r.top()), pos2(wf_ph_x, r.bottom())], Stroke::new(1.5_f32, INFO));
+                        p.rect_stroke(r, RADIUS, Stroke::new(1_f32, EDGE), StrokeKind::Inside);
+                        // LED Color Ribbon directly below waveform
+                        if let Some(vt) = &t.visual_timeline {
+                            if !vt.frames.is_empty() {
+                                let (rr, _) = ui.allocate_exact_size(vec2(ui.available_width(), 10.), Sense::hover());
+                                let rp = ui.painter_at(rr);
+                                rp.rect_filled(rr, 2.0, SUNK);
+                                let cols = (rr.width() as usize).clamp(1, 160);
+                                let cw = rr.width() / cols as f32;
+                                for c in 0..cols {
+                                    let t_s = (c as f32 + 0.5) / cols as f32 * dur;
+                                    if let Some(f) = vt.at(t_s) {
+                                        let x0 = rr.left() + c as f32 * cw;
+                                        let col = Color32::from_rgb(f.primary_rgb[0], f.primary_rgb[1], f.primary_rgb[2]);
+                                        rp.rect_filled(Rect::from_min_max(pos2(x0, rr.top() + 1.), pos2(x0 + cw + 0.5, rr.bottom() - 1.)), 0.0, col);
+                                        if f.is_scene_cut() {
+                                            rp.line_segment([pos2(x0, rr.top()), pos2(x0, rr.bottom())], Stroke::new(1_f32, INK));
+                                        }
+                                    }
+                                }
+                                let rph_x = rr.left() + (self.cursor() / dur).clamp(0., 1.) * rr.width();
+                                rp.line_segment([pos2(rph_x, rr.top()), pos2(rph_x, rr.bottom())], Stroke::new(1.5_f32, INFO));
+                            }
+                        }
+
+                        // Compact live 16-Band Audio Spectrum while playing
+                        if self.transport_running() {
+                            let bands = t.spectrum_at(self.cursor());
+                            let (sr, _) = ui.allocate_exact_size(vec2(ui.available_width(), 14.), Sense::hover());
+                            let sp = ui.painter_at(sr);
+                            sp.rect_filled(sr, RADIUS, SUNK);
+                            let bw = (sr.width() - 8.) / 16.0;
+                            for (b, &val) in bands.iter().enumerate() {
+                                let h = (val.clamp(0., 1.) * (sr.height() - 4.)).max(1.5);
+                                let x0 = sr.left() + 4. + b as f32 * bw + 1.0;
+                                let bar = Rect::from_min_max(
+                                    pos2(x0, sr.bottom() - 2. - h),
+                                    pos2((x0 + bw - 2.0).max(x0 + 1.0), sr.bottom() - 2.),
+                                );
+                                let col = if val > 0.8 { WARN } else if b < 4 { ACCENT } else { INFO };
+                                sp.rect_filled(bar, 1.5, col);
+                            }
+                        }
+                        if (res.clicked() || res.dragged()) && res.interact_pointer_pos().is_some() {
+                            let pos = res.interact_pointer_pos().unwrap();
+                            self.preview_seek(((pos.x - r.left()) / r.width() * dur).clamp(0., dur),res.clicked());
+                        } else if res.drag_stopped() { self.preview_seek(self.cursor(),true); }
+                    }
+
+                    ui.add_space(2.);
+                    self.version_controls(ui);
+                    let cfg_dirty = self.ai_config_dirty();
+                    // Step 2A: Vibe Brief, Palette Swatches & Primary Generate CTA
+                    ui.horizontal_wrapped(|ui| {
+                        ui.spacing_mut().item_spacing = vec2(4., 4.);
+                        cap(ui, crate::i18n::tr(lang, "Vibe Brief"));
+                        let brief_w = (ui.available_width() - 410.).clamp(110., 320.);
+                        if ui.add_sized([brief_w, 24.], TextEdit::singleline(&mut self.ai_cfg.brief).hint_text(crate::i18n::tr(lang, "Vibe brief (EN / VI)..."))).changed() {
+                            self.auto_director.active_preset = None;
+                            self.dirty = true;
+                        }
+                        self.palette_menu(ui);
+                        let has_music = self.show.music.is_some();
+                        if ui.add_enabled(has_music, accent_button(crate::i18n::tr(lang, "✨ Auto-Generate Show")).min_size(vec2(0., 24.))).clicked() {
+                            self.new_version(None,false);
+                        }
+                        if ui
+                            .add_enabled(
+                                has_music,
+                                Button::new(tr("New variation")).min_size(vec2(0., 24.)),
+                            )
+                            .on_hover_text(format!(
+                                "{} #{} — {}",
+                                tr("Variation"),
+                                self.ai_cfg.seed,
+                                tr("Generate a fresh choreography & palette variation"),
+                            ))
+                            .clicked()
+                        {
+                            self.new_version_with_seed(None, false, true);
+                        }
+                        if cfg_dirty {
+                            badge(ui, WARN, tr("Settings changed · Create B to apply"));
+                        }
+                    });
+                    ui.horizontal_wrapped(|ui| {
+                        ui.spacing_mut().item_spacing = vec2(4., 4.);
+                        for preset in crate::auto_director::VibePreset::ALL {
+                            if crate::ui_kit::chip(ui, preset.label(), self.ai_cfg.brief == preset.brief(), None).clicked() {
+                                self.auto_director.apply_preset(preset, &mut self.ai_cfg);
+                                self.dirty = true;
+                            }
+                        }
+                    });
+                    use crate::auto_director::{MotionGenre,ShowDirective};
+                    let mut brief=ShowDirective::from_brief(&self.ai_cfg.brief);
+                    // Step 2B: Movement Genre
+                    ui.horizontal_wrapped(|ui| {
+                        ui.spacing_mut().item_spacing = vec2(4.,4.);
+                        cap(ui,tr("Movement"));
+                        let suggest=MotionGenre::Auto.resolve(&brief,self.show.music.as_ref());
+                        for genre in MotionGenre::ALL {
+                            let label=if genre==MotionGenre::Auto && suggest!=MotionGenre::Auto {
+                                format!("{} · {}",tr("Auto"),tr(suggest.label()))
+                            }else{tr(genre.label()).to_owned()};
+                            if crate::ui_kit::chip(ui,&label,self.ai_cfg.motion_genre==genre,None)
+                                .on_hover_text(tr("Choose movement before import, or create B to try it with this song.")).clicked()
+                                && self.ai_cfg.motion_genre!=genre {
+                                self.ai_cfg.motion_genre=genre;
+                                self.dirty=true;
+                            }
+                        }
+                    });
+                    // Step 2C: Beam Geometry, Fan Width, Prism & Stage FX (compact single wrapped bar)
+                    ui.horizontal_wrapped(|ui| {
+                        ui.spacing_mut().item_spacing=vec2(4.,4.);
+                        cap(ui,tr("Beam geometry"));
+                        brief.motion_genre=self.ai_cfg.motion_genre.resolve(&brief,self.show.music.as_ref());
+                        if brief.uses_formation() {
+                            use crate::auto_director::BeamCombo;
+                            for (parallel,label) in [(false,"Mirror"),(true,"Parallel")] {
+                                if crate::ui_kit::chip(ui,tr(label),self.ai_cfg.parallel_beams==parallel,None)
+                                    .on_hover_text(tr("Choose movement before import, or create B to try it with this song.")).clicked()
+                                    && self.ai_cfg.parallel_beams!=parallel {
+                                    self.ai_cfg.parallel_beams=parallel;
+                                    if parallel && self.ai_cfg.beam_combo!=BeamCombo::Off {
+                                        self.ai_cfg.beam_combo=BeamCombo::Chase;
+                                    }
+                                    self.dirty=true;
+                                }
+                            }
+                            self.combo_menu(ui);
+                        }else{
+                            small(ui,tr(if brief.motion_genre==MotionGenre::Still {"Static"}else{"Set by brief"}));
+                        }
+                        if let Some(lane)=self.show.tracks.iter().position(|s|s==crate::auto_director::MOTION_TRACK)
+                            .filter(|_|self.show.music.is_some()) {
+                            if ui.add_enabled(!self.tc.locked.contains(&lane),Button::new(tr("Create B · Beams")))
+                                .on_disabled_hover_text(tr("Unlock lane to regenerate"))
+                                .on_hover_text(tr("Rebuild Beams & Movers in a separate version. Keep the current show.")).clicked() {
+                                self.new_version(Some(lane),false);
+                            }
+                        }
+                        if brief.uses_formation() && !self.ai_cfg.parallel_beams {
+                            self.fan_width_controls(ui, true);
+                            self.prism_mode_controls(ui, true);
+                        }
+                        ui.add_space(6.);
+                        ui.spacing_mut().slider_width=76.;
+                        small(ui, crate::i18n::tr(lang, "LED Sync %"));
+                        let mut pct = self.ai_cfg.led_color_weight * 100.0;
+                        if ui.add(Slider::new(&mut pct, 0.0..=100.0).suffix("%").max_decimals(0)).changed() {
+                            self.ai_cfg.led_color_weight = (pct / 100.0).clamp(0.0, 1.0);
+                            self.dirty = true;
+                        }
+                        if ui.checkbox(&mut self.ai_cfg.blackout_before_drop, crate::i18n::tr(lang, "Pre-Drop Blackout")).changed() {
+                            self.dirty = true;
+                        }
+                        if ui.checkbox(&mut self.ai_cfg.allow_blinder, tr("Blinder")).changed() {
+                            self.dirty = true;
+                        }
+                        if ui.checkbox(&mut self.ai_cfg.allow_strobe, crate::i18n::tr(lang, "Strobe")).changed() {
+                            self.dirty = true;
+                        }
+                        if ui.checkbox(&mut self.ai_cfg.use_floor_halo, tr("Floor & Halo")).changed() {
+                            self.dirty = true;
+                        }
+                        if ui.checkbox(&mut self.ai_cfg.auto_haze, crate::i18n::tr(lang, "Auto Haze"))
+                            .on_hover_text(crate::i18n::tr(lang, "Auto Haze uses only Fog/Hazer machines (bounded <= 3.5s burst, >= 18s cooldown) and never touches Pyro or Laser."))
+                            .changed()
+                        {
+                            self.auto_director.directive.auto_haze = self.ai_cfg.auto_haze;
+                            self.dirty = true;
+                        }
+                    });
+
+                    // Multi-Lane Editable Cue Visualizer + RigTopology summary badge
+                    ui.add_space(4.);
+                    let n_fix = self.show.fixtures.len();
+                    let stale = self.rig_topo.as_ref().is_none_or(|(rev, len, _)| *rev != self.geometry_revision || *len != n_fix);
+                    if stale {
+                        let topo = crate::rig_topology::RigTopology::analyze(&self.show, self.active_layout, &self.ai_cfg.groups);
+                        self.rig_topo = Some((self.geometry_revision, n_fix, topo));
+                    }
+                    let (nodes_len, clusters_len, has_led) = self.rig_topo.as_ref()
+                        .map(|(_, _, t)| (t.nodes.len(), t.clusters.len(), t.has_led_screen))
+                        .unwrap_or((0, 0, false));
+                    ui.horizontal_wrapped(|ui| {
+                        cap(ui, crate::i18n::tr(lang, "Multi-Lane Cue Timeline"));
+                        let rig_text = format!(
+                            "{}: {} · {} clusters{}",
+                            crate::i18n::tr(lang, "Rig"),
+                            nodes_len,
+                            clusters_len,
+                            if has_led { " · LED" } else { "" }
+                        );
+                        badge(ui, INFO, &rig_text);
+                        if self.show.music.is_some() {
+                            let mut set_times = false;
+                            ui.menu_button(format!("{} ▾", tr("Timing tools")), |ui| {
+                                ui.selectable_value(&mut self.music_sections, true, "Song sections");
+                                ui.selectable_value(&mut self.music_sections, false, "Fixed bars");
+                                if !self.music_sections {
+                                    ui.add(DragValue::new(&mut self.every_bars).range(1..=32).suffix(" bars"));
+                                }
+                                ui.checkbox(&mut self.only_empty, "Untimed cues only");
+                                if ui.button("Set cue times").clicked() {
+                                    set_times = true;
+                                    ui.close_menu();
+                                }
+                            });
+                            if set_times {
+                                self.new_version(None, true);
+                            }
+                        }
+                    });
+
+                    let mut muted_lanes=self.tc.muted.clone();
+                    let mut locked_lanes=self.tc.locked.clone();
+                    let total_dur = self.timeline_duration();
+                    let tracks_copy = self.show.tracks.clone();
+                    let mut regen_lane: Option<usize> = None;
+
+                    for (track_idx, track_name) in tracks_copy.iter().enumerate() {
+                        let is_muted = muted_lanes.contains(&track_idx);
+                        let is_locked = locked_lanes.contains(&track_idx);
+                        ui.horizontal(|ui| {
+                            let ctrl_w = if ui.available_width() < 520. { 150. } else { 195. };
+                            ui.allocate_ui_with_layout(vec2(ctrl_w, 22.), Layout::left_to_right(Align::Center), |ui| {
+                                ui.spacing_mut().item_spacing.x = 3.;
+                                ui.add_sized([62., 18.], Label::new(RichText::new(track_name).size(11.).color(if is_muted { MUTED } else { INK })).truncate());
+                                if ui.selectable_label(is_muted, RichText::new(crate::i18n::tr(lang, "Mute")).size(10.)).clicked() {
+                                    if is_muted { muted_lanes.remove(&track_idx); } else { muted_lanes.insert(track_idx); }
+                                }
+                                if ui.selectable_label(is_locked, RichText::new(crate::i18n::tr(lang, "Lock")).size(10.)).clicked() {
+                                    if is_locked { locked_lanes.remove(&track_idx); } else { locked_lanes.insert(track_idx); }
+                                }
+                                if ui.add_enabled(self.show.music.is_some() && !is_locked, Button::new(RichText::new(crate::i18n::tr(lang, "Regen")).size(10.)).min_size(vec2(0., 18.))).clicked() {
+                                    regen_lane = Some(track_idx);
+                                }
+                            });
+                            let strip_w = ui.available_width().max(80.);
+                            let (strip, strip_res) = ui.allocate_exact_size(vec2(strip_w, 22.), Sense::click_and_drag());
+                            let sp = ui.painter_at(strip);
+                            sp.rect_filled(strip, 3.0, if is_muted { PANEL } else { SUNK });
+                            for (ci, c) in self.show.cues.iter().enumerate() {
+                                if !c.timed || c.track != track_idx { continue; }
+                                let x0 = strip.left() + (c.at / total_dur).clamp(0., 1.) * strip.width();
+                                let x1 = strip.left() + (c.end_time().max(c.at+0.25) / total_dur).clamp(0., 1.) * strip.width();
+                                let x1 = x1.max(x0 + 5.0).min(strip.right());
+                                let mut col = match c.action {
+                                    CueAction::Blackout { .. } => ALERT,
+                                    CueAction::Strobe { .. } => WARN,
+                                    CueAction::Look => self.show.scene(c.scene).map(|s| color(s.color)).unwrap_or(ACCENT),
+                                };
+                                if is_muted { col = col.gamma_multiply_u8(90); }
+                                let active = self.cue == Some(ci);
+                                let rect = Rect::from_min_max(pos2(x0, strip.top() + 2.), pos2(x1, strip.bottom() - 2.));
+                                sp.rect_filled(rect, 2.0, col.gamma_multiply_u8(if active { 210 } else { 140 }));
+                                if active {
+                                    sp.rect_stroke(rect, 2.0, Stroke::new(1.5_f32, INK), StrokeKind::Inside);
+                                }
+                                if rect.width() > 18. {
+                                    sp.text(pos2(rect.left() + 3., rect.center().y), Align2::LEFT_CENTER, format!("{:02}", ci + 1), FontId::monospace(9.), ON_ACCENT);
+                                }
+                            }
+                            let lph_x = strip.left() + (self.cursor() / total_dur).clamp(0., 1.) * strip.width();
+                            sp.line_segment([pos2(lph_x, strip.top()), pos2(lph_x, strip.bottom())], Stroke::new(1.5_f32, INFO));
+                            sp.rect_stroke(strip, 3.0, Stroke::new(1_f32, EDGE), StrokeKind::Inside);
+
+                            let drag_id = Id::new(("multilane_drag", track_idx));
+                            if (strip_res.clicked() || strip_res.drag_started()) && strip_res.interact_pointer_pos().is_some() {
+                                let ptr = strip_res.interact_pointer_pos().unwrap();
+                                let mut hit = None;
+                                // Later moves are drawn over a longer section cue.
+                                for (ci, c) in self.show.cues.iter().enumerate().rev() {
+                                    if !c.timed || c.track != track_idx { continue; }
+                                    let x0 = strip.left() + (c.at / total_dur).clamp(0., 1.) * strip.width();
+                                    let x1 = (strip.left() + (c.end_time().max(c.at+0.25) / total_dur).clamp(0., 1.) * strip.width()).max(x0 + 6.0);
+                                    if ptr.x >= x0 - 4. && ptr.x <= x1 + 4. {
+                                        hit = Some(ci);
+                                        break;
+                                    }
+                                }
+                                if let Some(ci) = hit {
+                                    if strip_res.clicked() { self.preview_seek(self.show.cues[ci].at,true); }
+                                    if strip_res.drag_started() && !is_locked {
+                                        ui.data_mut(|d| d.insert_temp(drag_id, Some(ci)));
+                                    }
+                                }
+                            }
+                            if strip_res.dragged() && !is_locked {
+                                if let Some(Some(ci)) = ui.data(|d| d.get_temp::<Option<usize>>(drag_id)) {
+                                    if let Some(c) = self.show.cues.get_mut(ci) {
+                                        let delta_s = strip_res.drag_delta().x / strip.width().max(1.) * total_dur;
+                                        c.at = (c.at + delta_s).clamp(0., total_dur);
+                                        c.generated=Some(false);
+                                        self.dirty = true;
+                                    }
+                                }
+                            }
+                            if strip_res.drag_stopped() {
+                                if let Some(Some(ci)) = ui.data(|d| d.get_temp::<Option<usize>>(drag_id)) {
+                                    if !is_locked {
+                                        if let Some(c) = self.show.cues.get_mut(ci) {
+                                            c.at = snap(c.at, self.show.bpm, self.snap);
+                                        }
+                                    }
+                                    ui.data_mut(|d| d.insert_temp(drag_id, Option::<usize>::None));
+                                }
+                            }
+                        });
+                    }
+                    if self.tc.muted!=muted_lanes{
+                        self.tc.muted=muted_lanes;
+                        if self.tc.active{self.sync_cues_to_playhead();}
+                    }
+                    self.tc.locked=locked_lanes;
+                    if let Some(lane_idx)=regen_lane{
+                        if self.tc.locked.contains(&lane_idx){
+                            self.notify(crate::i18n::tr(lang,"Unlock lane to regenerate"),true);
+                        }else{self.new_version(Some(lane_idx),false);}
                     }
                 });
-            }
-        });
+            });
         ui.add_space(4.);
 
         crate::ui_kit::card_full(ui, |ui| {
@@ -1139,16 +1631,19 @@ impl Desk {
         let mut reorder = None;
         let mut cue_fav: Option<(u32, String)> = None;
         let fav_cues: std::collections::BTreeSet<u32> = self.show.favorites.iter()
-            .filter(|f| f.kind == FavoriteKind::Cue)
-            .map(|f| f.id)
+            .filter_map(|f| f.cue_index(&self.show.cues).map(|i|i as u32))
             .collect();
         ScrollArea::both().id_salt("cues_table").show(ui, |ui| {
-            Grid::new("cue_grid").striped(true).spacing([8., 6.]).min_row_height(28.).show(ui, |ui| {
-                for h in ["#", "NAME", "TRACK", "TC", "AT (s)", "DELAY", "FADE", "OUT FADE", "HOLD", "MIB", "FOLLOW", "ORDER", ""] { cap(ui, h); }
+            let compact=ui.available_width()<940.;
+            ui.spacing_mut().button_padding.x=if compact {4.}else{6.};
+            ui.spacing_mut().item_spacing.x=4.;
+            Grid::new("cue_grid").striped(true).min_col_width(18.).spacing([if compact{4.}else{6.},6.]).min_row_height(28.).show(ui, |ui| {
+                for h in ["#", "NAME", "TRACK", "TC", "AT (s)", "DELAY", "FADE", tr("MOVE (s)"), "OUT FADE", "HOLD", "MIB", "FOLLOW", "ORDER", ""] { cap(ui, h); }
                 ui.end_row();
                 for (i, c) in self.show.cues.iter_mut().enumerate() {
                     let is_fav = fav_cues.contains(&(i as u32));
                     let cname = c.name.clone();
+                    let before=c.clone();
                     ui.push_id(i, |ui| {
                         let r = pill(ui, &format!("{:02}  ›", i + 1), self.cue == Some(i));
                         if r.clicked() { go = Some(i); }
@@ -1160,14 +1655,30 @@ impl Desk {
                             }
                         });
                     });
-                    ui.add_sized([118., 25.], TextEdit::singleline(&mut c.name));
-                    ComboBox::from_id_salt(("track_for", i)).width(72.).selected_text(&self.show.tracks[c.track]).show_ui(ui, |ui| {
+                    // The track already has its own column. Keep the full generated name until edited.
+                    let mut title=c.name.strip_prefix(crate::auto_director::AUTO_CUE_PREFIX)
+                        .and_then(|s|s.split_once(" · ")).filter(|(track,_)|c.is_generated() || *track==self.show.tracks[c.track])
+                        .map_or(c.name.as_str(),|(_,s)|s).to_owned();
+                    if ui.add_sized([if compact{104.}else{118.},25.],TextEdit::singleline(&mut title)).on_hover_text(cname).changed(){
+                        c.name=title;
+                    }
+                    ComboBox::from_id_salt(("track_for", i)).width(if compact{122.}else{134.}).truncate().selected_text(&self.show.tracks[c.track]).show_ui(ui, |ui| {
                         for (k, n) in self.show.tracks.iter().enumerate() { ui.selectable_value(&mut c.track, k, n); }
                     });
                     ui.checkbox(&mut c.timed, "");
                     if ui.add(DragValue::new(&mut c.at).range(0.0..=86400.).speed(0.05)).drag_stopped() { c.at = snap(c.at, self.show.bpm, self.snap); }
                     ui.add(DragValue::new(&mut c.delay).range(0.0..=120.).speed(0.05));
                     ui.add(DragValue::new(&mut c.fade).range(0.0..=120.).speed(0.05));
+                    if let Some(seconds)=c.pos_fade.as_mut() {
+                        let reset=ui.horizontal(|ui|{
+                            ui.add(DragValue::new(seconds).range(0.0..=86400.).speed(0.02).max_decimals(2))
+                                .on_hover_text(tr("Pan and tilt time in seconds"));
+                            ui.small_button("↺").on_hover_text(tr("Use the cue fade time for movement")).clicked()
+                        });
+                        if reset.inner {c.pos_fade=None;}
+                    }else if ui.small_button("= Fade").on_hover_text(tr("Set a separate movement time")).clicked(){
+                        c.pos_fade=Some(c.fade);
+                    }
                     match c.out_fade.as_mut() {
                         None => {
                             if ui.small_button("= In").on_hover_text("Set separate out-fade").clicked() {
@@ -1185,7 +1696,7 @@ impl Desk {
                             if clear { c.out_fade = None; }
                         }
                     }
-                    ui.add(DragValue::new(&mut c.hold).range(0.05..=3600.).speed(0.1));
+                    ui.add(DragValue::new(&mut c.hold).range(0.0..=3600.).speed(0.1));
                     ui.horizontal(|ui|{
                         ui.checkbox(&mut c.mib, "").on_hover_text("Move-In-Black: pre-position dark fixtures before this cue");
                         let mut enabled=c.haze.is_some();
@@ -1194,12 +1705,16 @@ impl Desk {
                         }
                         if let Some(h)=&mut c.haze{ui.add(DragValue::new(h).speed(0.01).range(0.0..=1.0));}
                     });
-                    ui.checkbox(&mut c.follow, "");
+                    ui.horizontal(|ui|{
+                        ui.checkbox(&mut c.follow, "");
+                        ui.checkbox(&mut c.ending,tr("End")).on_hover_text("Preserve this ending on this track when regenerating");
+                    });
                     ui.horizontal(|ui| {
                         if ui.small_button("↑").clicked() && i > 0 { reorder = Some((i, i - 1)); }
                         if ui.small_button("↓").clicked() { reorder = Some((i, i + 1)); }
                     });
                     if ui.add_sized(vec2(24., 22.), Button::new("×").corner_radius(crate::ui_kit::HIG_RADIUS)).on_hover_text("Remove cue").clicked() { remove = Some(i); }
+                    if *c!=before {c.generated=Some(false);self.dirty=true;}
                     ui.end_row();
                 }
             });
@@ -1319,7 +1834,9 @@ impl Desk {
         match self.output_subtab {
             1 => self.outputs_nodes_rdm_subtab(ui, &conflicts),
             2 => self.outputs_live_test_subtab(ui),
-            _ => self.outputs_dmx_io_subtab(ui),
+            _ => {
+                ScrollArea::vertical().id_salt("outputs-io").show(ui,|ui|self.outputs_dmx_io_subtab(ui));
+            }
         }
     }
 
@@ -1500,18 +2017,7 @@ impl Desk {
             ui.add_space(4.);
             ui.horizontal_wrapped(|ui| {
                 cap(ui, "TIMECODE SYNC & OUTPUT");
-                let (tc_col, tc_lbl) = match self.tc_flywheel.status {
-                    crate::output::TcStatus::Waiting => (MUTED, "Waiting"),
-                    crate::output::TcStatus::Locked => (OK, "Locked"),
-                    crate::output::TcStatus::Coasting => (WARN, "Coasting"),
-                    crate::output::TcStatus::Lost => (ALERT, "Lost"),
-                };
-                badge(ui, tc_col, tc_lbl);
-                ui.label("Coast");
-                ui.add(DragValue::new(&mut self.tc_flywheel.coast_frames).range(0..=120).suffix(" fr"));
-                ui.separator();
-                ui.checkbox(&mut self.tc_out_artnet, "Art-Net TC Out");
-                ui.checkbox(&mut self.tc_out_mtc, "MTC Out");
+                self.clock_controls(ui);
             });
         });
         ui.add_space(6.);
@@ -2747,13 +3253,15 @@ impl Desk {
         self.command_palette(ctx);
         self.fixture_editor_window(ctx);
         if self.ai_config_open {
+            let lang = self.lang;
+            let tr = |k| crate::i18n::tr(lang, k);
             let mut open = true;
-            Window::new("AI Show Configuration")
+            Window::new(tr("AI Show Configuration"))
                 .open(&mut open)
                 .collapsible(false)
                 .default_width(320.)
                 .show(ctx, |ui| {
-                    cap(ui, "STYLE MIX WEIGHTS (%)");
+                    cap(ui, tr("STYLE MIX WEIGHTS (%)"));
                     let labels = ["Pulse", "Mae", "UCK", "FX-Mix"];
                     for (i, lbl) in labels.iter().enumerate() {
                         ui.horizontal(|ui| {
@@ -2765,18 +3273,18 @@ impl Desk {
                         });
                     }
                     ui.separator();
-                    ui.add(Slider::new(&mut self.ai_cfg.front_bias, 0.0..=1.0).text("Front bias"));
-                    ui.add(Slider::new(&mut self.ai_cfg.size_min, 0.05..=1.0).text("Size min"));
+                    ui.add(Slider::new(&mut self.ai_cfg.front_bias, 0.0..=1.0).text(tr("Front bias")));
+                    ui.add(Slider::new(&mut self.ai_cfg.size_min, 0.05..=1.0).text(tr("Size min")));
                     if self.ai_cfg.size_max < self.ai_cfg.size_min {
                         self.ai_cfg.size_max = self.ai_cfg.size_min;
                     }
-                    ui.add(Slider::new(&mut self.ai_cfg.size_max, 0.05..=1.0).text("Size max"));
-                    ui.add(Slider::new(&mut self.ai_cfg.white_ratio, 0.0..=1.0).text("White ratio"));
-                    ui.add(Slider::new(&mut self.ai_cfg.gobo_prism_ratio, 0.0..=1.0).text("Gobo / Prism ratio"));
+                    ui.add(Slider::new(&mut self.ai_cfg.size_max, 0.05..=1.0).text(tr("Size max")));
+                    ui.add(Slider::new(&mut self.ai_cfg.white_ratio, 0.0..=1.0).text(tr("White ratio")));
+                    ui.add(Slider::new(&mut self.ai_cfg.gobo_prism_ratio, 0.0..=1.0).text(tr("Gobo / Prism ratio")));
                     if !self.show.groups.is_empty() {
                         ui.separator();
-                        cap(ui, "PARTICIPATING GROUPS");
-                        small(ui, "Leave all unchecked to include every non-pyro light.");
+                        cap(ui, tr("PARTICIPATING GROUPS"));
+                        small(ui, tr("Leave all unchecked to include every non-pyro light."));
                         ui.horizontal_wrapped(|ui| {
                             for g in &self.show.groups {
                                 let mut on = self.ai_cfg.groups.contains(&g.id);
@@ -2794,20 +3302,22 @@ impl Desk {
             self.ai_config_open &= open;
         }
         if self.al_ritmo_config_open {
+            let lang = self.lang;
+            let tr = |k| crate::i18n::tr(lang, k);
             let mut open = true;
-            Window::new("Al Ritmo Configuration")
+            Window::new(tr("Al Ritmo Configuration"))
                 .open(&mut open)
                 .collapsible(false)
                 .default_width(320.)
                 .show(ctx, |ui| {
-                    ui.add(Slider::new(&mut self.al_ritmo.min_phrase_s, 4.0..=180.0).suffix("s").text("Min phrase"));
+                    ui.add(Slider::new(&mut self.al_ritmo.min_phrase_s, 4.0..=180.0).suffix("s").text(tr("Min phrase")));
                     if self.al_ritmo.max_phrase_s < self.al_ritmo.min_phrase_s {
                         self.al_ritmo.max_phrase_s = self.al_ritmo.min_phrase_s;
                     }
-                    ui.add(Slider::new(&mut self.al_ritmo.max_phrase_s, 4.0..=300.0).suffix("s").text("Max phrase"));
-                    ui.add(Slider::new(&mut self.audio_in.analyzer.silence_hold_s, 0.2..=15.0).suffix("s").text("Silence hold"));
+                    ui.add(Slider::new(&mut self.al_ritmo.max_phrase_s, 4.0..=300.0).suffix("s").text(tr("Max phrase")));
+                    ui.add(Slider::new(&mut self.audio_in.analyzer.silence_hold_s, 0.2..=15.0).suffix("s").text(tr("Silence hold")));
                     ui.separator();
-                    cap(ui, "STYLE MIX WEIGHTS (%)");
+                    cap(ui, tr("STYLE MIX WEIGHTS (%)"));
                     let labels = ["Pulse", "Mae", "UCK", "FX-Mix"];
                     for (i, lbl) in labels.iter().enumerate() {
                         ui.horizontal(|ui| {
@@ -2820,8 +3330,8 @@ impl Desk {
                     }
                     if !self.show.groups.is_empty() {
                         ui.separator();
-                        cap(ui, "PARTICIPATING GROUPS");
-                        small(ui, "Leave all unchecked to include every non-pyro light.");
+                        cap(ui, tr("PARTICIPATING GROUPS"));
+                        small(ui, tr("Leave all unchecked to include every non-pyro light."));
                         ui.horizontal_wrapped(|ui| {
                             for g in &self.show.groups {
                                 let mut on = self.al_ritmo.groups.contains(&g.id);

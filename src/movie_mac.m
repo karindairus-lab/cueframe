@@ -1,4 +1,6 @@
+#import <AppKit/AppKit.h>
 #import <AVFoundation/AVFoundation.h>
+#import <AudioToolbox/AudioToolbox.h>
 #import <CoreGraphics/CoreGraphics.h>
 #import <Foundation/Foundation.h>
 #import <ImageIO/ImageIO.h>
@@ -6,6 +8,7 @@
 #import <OpenGL/OpenGL.h>
 #import <OpenGL/gl3.h>
 #import <dlfcn.h>
+#import <objc/runtime.h>
 #import <pthread.h>
 #import <stdint.h>
 #import <stdlib.h>
@@ -739,4 +742,393 @@ IOSurfaceRef lumora_test_iosurface_create(int rgba, IOSurfaceID *out_id) {
 
 void lumora_test_iosurface_release(IOSurfaceRef surface) {
     if (surface) CFRelease(surface);
+}
+
+// Fixed read sizes keep the resampler phase stable across repeated audio-only imports.
+static NSData *readMonoAudio(NSURL *url, size_t maxBytes) {
+    ExtAudioFileRef file = NULL;
+    if (ExtAudioFileOpenURL((__bridge CFURLRef)url, &file) != noErr) return nil;
+    AudioStreamBasicDescription fmt = {
+        .mSampleRate = 11025., .mFormatID = kAudioFormatLinearPCM,
+        .mFormatFlags = kAudioFormatFlagsNativeFloatPacked, .mChannelsPerFrame = 1,
+        .mBitsPerChannel = 32, .mBytesPerFrame = 4, .mFramesPerPacket = 1, .mBytesPerPacket = 4
+    };
+    OSStatus status = ExtAudioFileSetProperty(file, kExtAudioFileProperty_ClientDataFormat, sizeof(fmt), &fmt);
+    NSMutableData *pcm = [NSMutableData data];
+    float block[4096];
+    while (status == noErr && pcm.length < maxBytes) {
+        UInt32 count = 4096;
+        AudioBufferList buffers = { .mNumberBuffers = 1, .mBuffers = {{1, sizeof(block), block}} };
+        status = ExtAudioFileRead(file, &count, &buffers);
+        if (status != noErr || !count) break;
+        [pcm appendBytes:block length:MIN((size_t)count * sizeof(float), maxBytes - pcm.length)];
+    }
+    ExtAudioFileDispose(file);
+    return status == noErr && pcm.length ? pcm : nil;
+}
+
+static NSData *readAssetAudio(AVURLAsset *asset, AVAssetTrack *track, int max_seconds, size_t max_bytes) {
+    NSError *err = nil;
+    AVAssetReader *reader = [[AVAssetReader alloc] initWithAsset:asset error:&err];
+    if (!reader) return nil;
+
+    if (max_seconds > 0) {
+        reader.timeRange = CMTimeRangeMake(kCMTimeZero, CMTimeMakeWithSeconds((double)max_seconds, 600));
+    }
+
+    NSDictionary *settings = @{
+        AVFormatIDKey: @(kAudioFormatLinearPCM),
+        AVSampleRateKey: @(11025.0),
+        AVNumberOfChannelsKey: @(1),
+        AVLinearPCMBitDepthKey: @(32),
+        AVLinearPCMIsFloatKey: @YES,
+        AVLinearPCMIsBigEndianKey: @NO,
+        AVLinearPCMIsNonInterleaved: @NO,
+    };
+    AVAssetReaderTrackOutput *output = [[AVAssetReaderTrackOutput alloc] initWithTrack:track outputSettings:settings];
+    output.alwaysCopiesSampleData = NO;
+    if (![reader canAddOutput:output]) return nil;
+    [reader addOutput:output];
+    if (![reader startReading]) return nil;
+
+    NSMutableData *pcm = [NSMutableData data];
+    while (reader.status == AVAssetReaderStatusReading) {
+        CMSampleBufferRef sb = [output copyNextSampleBuffer];
+        if (!sb) break;
+        CMBlockBufferRef block = CMSampleBufferGetDataBuffer(sb);
+        if (block) {
+            size_t take = MIN(CMBlockBufferGetDataLength(block), max_bytes - pcm.length);
+            size_t offset = pcm.length;
+            [pcm increaseLengthBy:take];
+            if (take && CMBlockBufferCopyDataBytes(block, 0, take, (uint8_t *)pcm.mutableBytes + offset) != noErr) {
+                CFRelease(sb);
+                [reader cancelReading];
+                return nil;
+            }
+        }
+        CFRelease(sb);
+        if (pcm.length >= max_bytes) {
+            [reader cancelReading];
+            break;
+        }
+    }
+
+    return reader.status == AVAssetReaderStatusFailed ? nil : pcm;
+}
+
+int lumora_audio_extract_pcm(const char *path, int max_seconds, float **out_samples, size_t *out_count) {
+    if (out_samples) *out_samples = NULL;
+    if (out_count) *out_count = 0;
+    if (!path || !out_samples || !out_count) return 0;
+
+    @autoreleasepool {
+        NSURL *url = [NSURL fileURLWithFileSystemRepresentation:path isDirectory:NO relativeToURL:nil];
+        AVURLAsset *asset = [AVURLAsset URLAssetWithURL:url options:@{AVURLAssetPreferPreciseDurationAndTimingKey: @YES}];
+        NSArray<AVAssetTrack *> *tracks = [asset tracksWithMediaType:AVMediaTypeAudio];
+        AVAssetTrack *track = tracks.firstObject;
+        if (!track) return 0;
+
+        size_t limit = max_seconds > 0 ? (size_t)max_seconds * 11025 * sizeof(float) : SIZE_MAX;
+        NSData *pcm = nil;
+        if (![asset tracksWithMediaType:AVMediaTypeVideo].count) pcm = readMonoAudio(url, limit);
+        if (!pcm) pcm = readAssetAudio(asset, track, max_seconds, limit);
+        size_t count = pcm.length / sizeof(float);
+        if (count == 0) return 0;
+        size_t bytes = count * sizeof(float);
+        float *buf = (float *)malloc(bytes);
+        if (!buf) return 0;
+        memcpy(buf, pcm.bytes, bytes);
+        *out_samples = buf;
+        *out_count = count;
+        return 1;
+    }
+}
+
+void lumora_audio_free_pcm(float *samples) {
+    free(samples);
+}
+
+int lumora_video_extract_thumbs(const char *path, int sample_fps, int max_seconds, uint8_t **out_rgb, int *out_frames, double *out_duration) {
+    if (out_rgb) *out_rgb = NULL;
+    if (out_frames) *out_frames = 0;
+    if (out_duration) *out_duration = 0.0;
+    if (!path || !out_rgb || !out_frames) return 0;
+
+    @autoreleasepool {
+        int fps = sample_fps > 0 ? sample_fps : 5;
+        NSURL *url = [NSURL fileURLWithFileSystemRepresentation:path isDirectory:NO relativeToURL:nil];
+        AVURLAsset *asset = [AVURLAsset URLAssetWithURL:url options:@{AVURLAssetPreferPreciseDurationAndTimingKey: @YES}];
+        NSArray<AVAssetTrack *> *tracks = [asset tracksWithMediaType:AVMediaTypeVideo];
+        AVAssetTrack *track = tracks.firstObject;
+        if (!track) return 0;
+
+        double dur = CMTimeGetSeconds(asset.duration);
+        if (!isfinite(dur) || dur <= 0.0) dur = 1.0;
+        if (out_duration) *out_duration = dur;
+
+        NSError *err = nil;
+        AVAssetReader *reader = [[AVAssetReader alloc] initWithAsset:asset error:&err];
+        if (!reader) return 0;
+        if (max_seconds > 0) {
+            reader.timeRange = CMTimeRangeMake(kCMTimeZero, CMTimeMakeWithSeconds((double)max_seconds, 600));
+        }
+
+        const int w = 32;
+        const int h = 18;
+        const size_t frame_bytes = (size_t)w * (size_t)h * 3;
+        NSDictionary *attrs = @{
+            (id)kCVPixelBufferPixelFormatTypeKey: @(kCVPixelFormatType_32BGRA),
+            (id)kCVPixelBufferWidthKey: @(w),
+            (id)kCVPixelBufferHeightKey: @(h),
+        };
+        AVAssetReaderTrackOutput *output = [[AVAssetReaderTrackOutput alloc] initWithTrack:track outputSettings:attrs];
+        output.alwaysCopiesSampleData = NO;
+        if (![reader canAddOutput:output]) return 0;
+        [reader addOutput:output];
+        if (![reader startReading]) return 0;
+
+        int max_frames = max_seconds > 0 ? max_seconds * fps : 1800 * fps;
+        double step = 1.0 / (double)fps;
+        double next_pts = 0.0;
+        int frames = 0;
+        uint8_t tmp[32 * 18 * 3];
+        NSMutableData *rgb_data = [NSMutableData data];
+
+        while (reader.status == AVAssetReaderStatusReading && frames < max_frames) {
+            CMSampleBufferRef sb = [output copyNextSampleBuffer];
+            if (!sb) break;
+            double pts = CMTimeGetSeconds(CMSampleBufferGetPresentationTimeStamp(sb));
+            if (!isfinite(pts)) pts = next_pts;
+            CVImageBufferRef img = CMSampleBufferGetImageBuffer(sb);
+            if (img && (frames == 0 || pts >= next_pts - 1e-4)) {
+                lumora_copy_bgra_to_rgb(img, tmp, w, h);
+                do {
+                    [rgb_data appendBytes:tmp length:frame_bytes];
+                    frames++;
+                    next_pts += step;
+                } while (next_pts <= pts + 1e-4 && frames < max_frames);
+            }
+            CFRelease(sb);
+        }
+
+        if (frames == 0) return 0;
+        size_t total_bytes = (size_t)frames * frame_bytes;
+        uint8_t *buf = (uint8_t *)malloc(total_bytes);
+        if (!buf) return 0;
+        memcpy(buf, rgb_data.bytes, total_bytes);
+        *out_rgb = buf;
+        *out_frames = frames;
+        return 1;
+    }
+}
+
+void lumora_video_free_thumbs(uint8_t *rgb) {
+    free(rgb);
+}
+
+@interface LumoraAudioPlayer : NSObject
+@property(nonatomic, strong) AVPlayer *player;
+@end
+@implementation LumoraAudioPlayer
+- (void)dealloc {
+    if (_player) {
+        [_player pause];
+        _player = nil;
+    }
+}
+@end
+
+void *lumora_audio_player_open(const char *path, double offset_s) {
+    if (!path) return NULL;
+    @autoreleasepool {
+        NSURL *url = [NSURL fileURLWithFileSystemRepresentation:path isDirectory:NO relativeToURL:nil];
+        AVPlayerItem *item = [AVPlayerItem playerItemWithURL:url];
+        if (!item) return NULL;
+        AVPlayer *player = [AVPlayer playerWithPlayerItem:item];
+        if (!player) return NULL;
+        player.actionAtItemEnd = AVPlayerActionAtItemEndPause;
+        if (offset_s > 0.0) {
+            [player seekToTime:CMTimeMakeWithSeconds(offset_s, 600)
+               toleranceBefore:kCMTimeZero
+                toleranceAfter:kCMTimeZero];
+        }
+        [player play];
+        LumoraAudioPlayer *wrap = [LumoraAudioPlayer new];
+        wrap.player = player;
+        return (__bridge_retained void *)wrap;
+    }
+}
+
+double lumora_audio_player_time(void *handle) {
+    if (!handle) return 0.0;
+    @autoreleasepool {
+        LumoraAudioPlayer *wrap = (__bridge LumoraAudioPlayer *)handle;
+        if (!wrap.player) return 0.0;
+        double t = CMTimeGetSeconds(wrap.player.currentTime);
+        return (isfinite(t) && t >= 0.0) ? t : 0.0;
+    }
+}
+
+int lumora_audio_player_playing(void *handle) {
+    if (!handle) return 0;
+    @autoreleasepool {
+        LumoraAudioPlayer *wrap = (__bridge LumoraAudioPlayer *)handle;
+        if (!wrap.player) return 0;
+        AVPlayerItem *item = wrap.player.currentItem;
+        if (wrap.player.status == AVPlayerStatusFailed || item.status == AVPlayerItemStatusFailed) return -1;
+        if (item.status != AVPlayerItemStatusReadyToPlay) return 0;
+        if (wrap.player.timeControlStatus == AVPlayerTimeControlStatusPlaying) return 1;
+        double end = CMTimeGetSeconds(item.duration);
+        double pos = CMTimeGetSeconds(wrap.player.currentTime);
+        return isfinite(end) && end > 0 && pos >= end - 0.005 ? 2 : 0;
+    }
+}
+
+void lumora_audio_player_close(void *handle) {
+    if (!handle) return;
+    @autoreleasepool {
+        LumoraAudioPlayer *wrap = (__bridge_transfer LumoraAudioPlayer *)handle;
+        if (wrap.player) {
+            [wrap.player pause];
+            wrap.player = nil;
+        }
+    }
+}
+
+// 1 = granted, 0 = awaiting an explicit user decision, -1 = blocked.
+int cf_audio_permission(int request) {
+    AVAuthorizationStatus status = [AVCaptureDevice authorizationStatusForMediaType:AVMediaTypeAudio];
+    if (status == AVAuthorizationStatusAuthorized) return 1;
+    if (status != AVAuthorizationStatusNotDetermined) return -1;
+    if (request) {
+        [AVCaptureDevice requestAccessForMediaType:AVMediaTypeAudio completionHandler:^(BOOL granted) {
+            (void)granted;
+        }];
+    }
+    return 0;
+}
+
+typedef void (*LumoraOpenWakeFn)(void);
+
+static pthread_mutex_t g_open_lock = PTHREAD_MUTEX_INITIALIZER;
+static NSMutableArray<NSString *> *g_open_paths = nil;
+static LumoraOpenWakeFn g_open_wake = NULL;
+static BOOL g_open_observer_installed = NO;
+
+static void lumora_enqueue_open_path(NSString *path) {
+    if (!path || path.length == 0) return;
+    LumoraOpenWakeFn wake = NULL;
+    pthread_mutex_lock(&g_open_lock);
+    if (!g_open_paths) g_open_paths = [NSMutableArray array];
+    [g_open_paths addObject:[path copy]];
+    wake = g_open_wake;
+    pthread_mutex_unlock(&g_open_lock);
+    if (wake) wake();
+}
+
+static void lumora_app_open_urls(id self, SEL _cmd, NSApplication *app, NSArray<NSURL *> *urls) {
+    (void)self;
+    (void)_cmd;
+    @autoreleasepool {
+        for (NSURL *url in urls) {
+            if (url.isFileURL && url.path.length > 0) {
+                lumora_enqueue_open_path(url.path);
+            }
+        }
+        [app activateIgnoringOtherApps:YES];
+    }
+}
+
+static void lumora_app_open_files(id self, SEL _cmd, NSApplication *app, NSArray<NSString *> *filenames) {
+    (void)self;
+    (void)_cmd;
+    @autoreleasepool {
+        for (NSString *path in filenames) {
+            if (path.length > 0) {
+                lumora_enqueue_open_path(path);
+            }
+        }
+        [app replyToOpenOrPrint:NSApplicationDelegateReplySuccess];
+        [app activateIgnoringOtherApps:YES];
+    }
+}
+
+static BOOL lumora_app_open_file(id self, SEL _cmd, NSApplication *app, NSString *filename) {
+    (void)self;
+    (void)_cmd;
+    @autoreleasepool {
+        if (filename.length > 0) {
+            lumora_enqueue_open_path(filename);
+        }
+        [app activateIgnoringOtherApps:YES];
+        return YES;
+    }
+}
+
+static void lumora_attach_delegate_open_handlers(void) {
+    @autoreleasepool {
+        NSApplication *app = NSApp;
+        if (!app) return;
+        id delegate = [app delegate];
+        if (!delegate) return;
+        Class cls = object_getClass(delegate);
+        if (!cls) return;
+        BOOL added = NO;
+        if (class_addMethod(cls, @selector(application:openURLs:), (IMP)lumora_app_open_urls, "v@:@@")) {
+            added = YES;
+        }
+        if (class_addMethod(cls, @selector(application:openFiles:), (IMP)lumora_app_open_files, "v@:@@")) {
+            added = YES;
+        }
+        if (class_addMethod(cls, @selector(application:openFile:), (IMP)lumora_app_open_file, "B@:@@")) {
+            added = YES;
+        }
+        if (added) {
+            // Re-assigning the same WinitApplicationDelegate refreshes AppKit's cached delegate selector flags.
+            id strongDelegate = delegate;
+            [app setDelegate:nil];
+            [app setDelegate:strongDelegate];
+        }
+    }
+}
+
+void lumora_macos_install_open_handler(LumoraOpenWakeFn wake_fn) {
+    @autoreleasepool {
+        pthread_mutex_lock(&g_open_lock);
+        g_open_wake = wake_fn;
+        BOOL install_obs = !g_open_observer_installed;
+        g_open_observer_installed = YES;
+        pthread_mutex_unlock(&g_open_lock);
+
+        if (install_obs) {
+            [[NSNotificationCenter defaultCenter]
+                addObserverForName:NSApplicationWillFinishLaunchingNotification
+                            object:nil
+                             queue:nil
+                        usingBlock:^(NSNotification *note) {
+                            (void)note;
+                            lumora_attach_delegate_open_handlers();
+                        }];
+        }
+        lumora_attach_delegate_open_handlers();
+    }
+}
+
+char *lumora_macos_take_open_path(void) {
+    @autoreleasepool {
+        NSString *path = nil;
+        pthread_mutex_lock(&g_open_lock);
+        if (g_open_paths && g_open_paths.count > 0) {
+            path = g_open_paths[0];
+            [g_open_paths removeObjectAtIndex:0];
+        }
+        pthread_mutex_unlock(&g_open_lock);
+        if (!path) return NULL;
+        const char *utf8 = path.fileSystemRepresentation;
+        return utf8 ? strdup(utf8) : NULL;
+    }
+}
+
+void lumora_macos_free_cstr(char *s) {
+    free(s);
 }

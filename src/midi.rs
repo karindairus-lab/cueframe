@@ -27,7 +27,7 @@ extern "C" fn lumora_midi_bytes(data:*const u8,len:usize){
     let input=unsafe{std::slice::from_raw_parts(data,len)};let time=Instant::now();for chunk in input.chunks(256){let mut bytes=[0;256];bytes[..chunk.len()].copy_from_slice(chunk);let _=tx.try_send(Data{bytes,length:chunk.len(),time});}
 }
 #[derive(Debug,PartialEq)]
-pub enum Message{Control(u8,u8,u8),Clock,Transport(u8),Timecode(f32,u32)}
+pub enum Message{Control(u8,u8,u8),Clock,Transport(u8),Timecode(crate::output::TimeSignal)}
 #[derive(Default)]
 pub struct Parser{status:u8,data:Vec<u8>,nibbles:[u8;8],seen:u8}
 impl Parser{pub fn byte(&mut self,b:u8)->Option<Message>{
@@ -36,20 +36,35 @@ impl Parser{pub fn byte(&mut self,b:u8)->Option<Message>{
     let kind=self.status&0xf0;let length=match self.status{0xf1=>1,0x80..=0xbf|0xe0..=0xef=>2,0xc0..=0xdf=>1,_=>return None};
     self.data.push(b);if self.data.len()<length{return None}
     let a=self.data[0];let value=*self.data.get(1).unwrap_or(&0);self.data.clear();
-    if self.status==0xf1{self.status=0;let index=(a>>4) as usize;self.nibbles[index]=a&15;self.seen|=1<<index;if self.seen==255&&(index==7||index==0){
-        self.seen=0;let n=self.nibbles;let fps=[24,25,30,30][((n[7]>>1)&3) as usize];let hours=(n[7]&1)*16+n[6];let mins=(n[5]&3)*16+n[4];let secs=(n[3]&3)*16+n[2];let frames=(n[1]&1)*16+n[0];
-        if hours<24&&mins<60&&secs<60&&frames<fps as u8{return Some(Message::Timecode(hours as f32*3600.+mins as f32*60.+secs as f32+frames as f32/fps as f32,fps))}}
+    if self.status==0xf1{
+        self.status=0;
+        let index=(a>>4) as usize;
+        // Only a complete, forward sequence is a fresh clock. Never combine
+        // old nibbles with a packet after a missing quarter frame.
+        if index==0{self.seen=0;}
+        if index!=self.seen as usize{self.seen=0;return None;}
+        self.nibbles[index]=a&15;
+        self.seen+=1;
+        if self.seen==8{
+            self.seen=0;
+            let n=self.nibbles;
+            if n[1]>1 || n[3]>3 || n[5]>3 || n[7]>7{return None;}
+            let mut signal=crate::output::TimeSignal::hms((n[7]&1)*16+n[6],n[5]*16+n[4],n[3]*16+n[2],n[1]*16+n[0],n[7]>>1)?;
+            // The timestamp describes the first of the eight quarter frames.
+            if let crate::output::TimeSignal::Frame{number,fps}=&mut signal{*number=(*number+2)%(86400**fps);}
+            return Some(Message::Timecode(signal));
+        }
     }else if matches!(kind,0x80|0x90|0xb0){return Some(Message::Control(if kind==0x80{0x90|self.status&15}else{self.status},a,if kind==0x80{0}else{value}));}None
 }}
 pub struct Input{
-    sources:Vec<(u32,String)>,source:usize,port:usize,rx:Option<Receiver<Data>>,parser:Parser,learn:bool,target:usize,scene:u32,man_ch:u8,man_note:bool,man_key:u8,clock:bool,mtc:bool,pulses:u8,last:Option<Instant>,pub info:String,old:HashMap<(u8,u8),u8>,
-    dests:Vec<(u32,String)>,dest:usize,out_port:usize,pub feedback:bool,last_led:HashMap<(u8,u8),u8>,mtc_qf_idx:u8,mtc_accum:f32,
+    sources:Vec<(u32,String)>,source:usize,port:usize,rx:Option<Receiver<Data>>,parser:Parser,learn:bool,target:usize,scene:u32,man_ch:u8,man_note:bool,man_key:u8,clock:bool,pulses:u8,last:Option<Instant>,pub info:String,old:HashMap<(u8,u8),u8>,
+    dests:Vec<(u32,String)>,dest:usize,out_port:usize,pub feedback:bool,last_led:HashMap<(u8,u8),u8>,mtc_qf_idx:u8,mtc_accum:f32,mtc_frame:u64,
 }
 impl Default for Input{
     fn default()->Self{
         Self{
-            sources:vec![],source:0,port:0,rx:None,parser:Default::default(),learn:false,target:0,scene:0,man_ch:1,man_note:false,man_key:1,clock:false,mtc:false,pulses:0,last:None,info:String::new(),old:HashMap::new(),
-            dests:vec![],dest:0,out_port:0,feedback:true,last_led:HashMap::new(),mtc_qf_idx:0,mtc_accum:0.0,
+            sources:vec![],source:0,port:0,rx:None,parser:Default::default(),learn:false,target:0,scene:0,man_ch:1,man_note:false,man_key:1,clock:false,pulses:0,last:None,info:String::new(),old:HashMap::new(),
+            dests:vec![],dest:0,out_port:0,feedback:true,last_led:HashMap::new(),mtc_qf_idx:0,mtc_accum:0.0,mtc_frame:0,
         }
     }
 }
@@ -144,7 +159,8 @@ impl Input{
         let mut sent=0;
         while self.mtc_accum>=qf_period && sent<8{
             self.mtc_accum-=qf_period;
-            let total_frames=(playhead.max(0.0)*fps_val as f32).floor() as u64;
+            if self.mtc_qf_idx==0{self.mtc_frame=((playhead-self.mtc_accum).max(0.)*fps_val as f32).floor() as u64;}
+            let total_frames=self.mtc_frame;
             let fr=(total_frames%fps_val as u64) as u8;
             let total_secs=total_frames/fps_val as u64;
             let sec=(total_secs%60) as u8;
@@ -233,9 +249,8 @@ impl Desk{
                 }
             }
             Message::Clock if self.midi.clock=>{self.midi.pulses=(self.midi.pulses+1)%24;if self.midi.pulses==0{if let (Some(last),Some(t))=(self.midi.last,now){let period=t.duration_since(last).as_secs_f32();if (0.15..=3.).contains(&period){self.show.bpm=(60./period).clamp(20.,400.);}}self.midi.last=now;}}
-            Message::Timecode(t,fps) if self.midi.mtc=>{let previous=self.playhead;self.tc_run=false;self.playhead=t;self.show.fps=fps;
-                let idx=self.show.cues.iter().enumerate().filter(|(_,c)|c.timed&&if t>=previous{c.at>=previous&&c.at<=t}else{c.at<=t}).max_by(|a,b|a.1.at.total_cmp(&b.1.at)).map(|(i,_)|i);if let Some(i)=idx{if self.cue!=Some(i){self.fire_cue(i)}}}
-            Message::Transport(code) if self.midi.clock=>{if code==0xfc{self.tc_run=false;self.playing=false;}else{if code==0xfa{self.playhead=0.;}self.tc_run=true;}}
+            Message::Timecode(signal)=>self.receive_clock(crate::desk::ClockSource::Mtc,signal,now.unwrap_or_else(Instant::now)),
+            Message::Transport(code) if self.midi.clock && !self.external.follow=>{if code==0xfc{self.pause_timecode();}else{self.play_timecode(code==0xfa);}}
             _=>{}
         }
     }
@@ -289,7 +304,10 @@ impl Desk{
                 }
                 crate::ui_kit::divider(ui);
                 crate::ui_kit::switch(ui, &mut self.midi.clock, "Follow MIDI clock");
-                crate::ui_kit::switch(ui, &mut self.midi.mtc, "Follow MIDI timecode");
+                let mut mtc=self.external.follow && self.external.source==crate::desk::ClockSource::Mtc;
+                let old=mtc;
+                crate::ui_kit::switch(ui, &mut mtc, "Follow MIDI timecode");
+                if mtc!=old {self.set_follow(crate::desk::ClockSource::Mtc,mtc);}
                 crate::ui_kit::switch(ui, &mut self.midi.feedback, "Send MIDI LED feedback");
             });
             ui.add_space(8.);

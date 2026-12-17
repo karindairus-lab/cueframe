@@ -5,11 +5,15 @@ mod concert;
 mod legacy;
 mod playback;
 mod stage_tools;
+mod rig_topology;
 mod catalog;
 mod client;
 mod music;
 mod audio_in;
+mod ltc;
+mod visual_sync;
 mod auto_show;
+mod auto_director;
 mod remote;
 mod osc;
 mod qr;
@@ -50,9 +54,58 @@ use desk::{Desk,save_image};
 use eframe::egui::{self,ViewportCommand};
 use std::{path::PathBuf,sync::{Arc,Mutex}};
 
+#[cfg(target_os="macos")]
+mod macos_open {
+    use std::ffi::{CStr, OsStr, c_char};
+    use std::os::unix::ffi::OsStrExt;
+    use std::path::PathBuf;
+    use std::sync::Mutex;
+
+    static WAKE_CTX: Mutex<Option<eframe::egui::Context>> = Mutex::new(None);
+
+    unsafe extern "C" {
+        fn lumora_macos_install_open_handler(wake_fn: extern "C" fn());
+        fn lumora_macos_take_open_path() -> *mut c_char;
+        fn lumora_macos_free_cstr(s: *mut c_char);
+    }
+
+    extern "C" fn wake_ui() {
+        if let Ok(guard) = WAKE_CTX.lock() {
+            if let Some(ctx) = guard.as_ref() {
+                ctx.request_repaint();
+            }
+        }
+    }
+
+    pub fn install() {
+        unsafe { lumora_macos_install_open_handler(wake_ui); }
+    }
+
+    pub fn set_ctx(ctx: eframe::egui::Context) {
+        if let Ok(mut guard) = WAKE_CTX.lock() {
+            *guard = Some(ctx);
+        }
+    }
+
+    pub fn drain(desk: &mut crate::desk::Desk) {
+        loop {
+            let ptr = unsafe { lumora_macos_take_open_path() };
+            if ptr.is_null() {
+                break;
+            }
+            let bytes = unsafe { CStr::from_ptr(ptr).to_bytes().to_vec() };
+            unsafe { lumora_macos_free_cstr(ptr); }
+            let path = PathBuf::from(OsStr::from_bytes(&bytes));
+            desk.open_external_path(path);
+        }
+    }
+}
+
 struct Window{desk:Desk,shot:Option<PathBuf>,frames:u32,result:Arc<Mutex<Option<Result<(),String>>>>}
 impl eframe::App for Window{
     fn update(&mut self,ctx:&egui::Context,_:&mut eframe::Frame){
+        #[cfg(target_os="macos")]
+        macos_open::drain(&mut self.desk);
         self.desk.ui(ctx);
         if let Some(path)=&self.shot{
             self.frames+=1;
@@ -90,9 +143,17 @@ fn run(shot:Option<PathBuf>,show:Option<PathBuf>,tab:Option<String>,size:[usize;
         let hits=lib.search(query,None,None);if let Some(&i)=hits.first(){desk.library_pick=Some(i);desk.library_modes=lib.modes(i)?;desk.library_mode=Some(desk.library_modes.len()-1);}
         desk.library_query=query.clone();desk.library=Some(lib);desk.library_open=true;}
     if let Some(path)=shot.as_deref(){if offscreen::no_display(){eprintln!("No display is available; drawing the same egui workspace offscreen.");return offscreen::capture(path,desk,size)}}
+    #[cfg(target_os="macos")]
+    macos_open::install();
     eframe::run_native("Lumora",opts,Box::new(move|cc|{
         style::setup(&cc.egui_ctx);
         if let Some(gl)=&cc.gl{desk.init_gpu(gl.clone());}
+        #[cfg(target_os="macos")]
+        {
+            macos_open::set_ctx(cc.egui_ctx.clone());
+            macos_open::install();
+            macos_open::drain(&mut desk);
+        }
         Ok(Box::new(Window{desk,shot,frames:0,result:shared}))
     })).map_err(|e|e.to_string())?;
     if checked{return result.lock().unwrap().take().unwrap_or_else(||Err("The window closed before the picture was available.".into()))}

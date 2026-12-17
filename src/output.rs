@@ -279,16 +279,7 @@ pub fn frames_with_cells(
                                 .map_or(home, |(v, _)| *v)
                         }
                     } else {
-                        let &(best_byte, best_swatch) = profile
-                            .wheel
-                            .iter()
-                            .min_by_key(|(_, swatch)| {
-                                rgb.iter()
-                                    .zip(swatch)
-                                    .map(|(a, b)| (*a as i32 - *b as i32).pow(2))
-                                    .sum::<i32>()
-                            })
-                            .unwrap();
+                        let (best_byte,best_swatch)=profile.wheel[profile.nearest_wheel(rgb)];
                         if best_swatch == profile.wheel_color(home) && wheel_home_safe(home) {
                             home
                         } else {
@@ -946,6 +937,7 @@ pub fn discover_artnet_on_port(port: u16, timeout_ms: u64) -> Vec<ArtNetNode> {
 
 /// Toggleable Art-Net `ArtPollReply` responder so Lumora appears as a node/controller on LAN ArtPoll scans.
 pub struct ArtNetResponder {
+    pub timecode:ArtClock,
     running: Arc<AtomicBool>,
     universes: Arc<Mutex<(Vec<u16>, Vec<u16>)>>,
     replies: Arc<AtomicU64>,
@@ -956,6 +948,7 @@ impl Default for ArtNetResponder {
     fn default() -> Self {
         Self {
             running: Arc::new(AtomicBool::new(false)),
+            timecode:Default::default(),
             universes: Arc::new(Mutex::new((vec![1], vec![]))),
             replies: Arc::new(AtomicU64::new(0)),
             thread: None,
@@ -985,6 +978,7 @@ impl ArtNetResponder {
         let running = self.running.clone();
         let universes = self.universes.clone();
         let replies = self.replies.clone();
+        let clock=self.timecode.clone();
         let handle = thread::Builder::new()
             .name("artnet responder".into())
             .spawn(move || {
@@ -992,6 +986,7 @@ impl ArtNetResponder {
                 while running.load(Ordering::Acquire) {
                     match socket.recv_from(&mut buf) {
                         Ok((n, std::net::SocketAddr::V4(peer))) => {
+                            clock.record(&buf[..n]);
                             if n >= 12
                                 && &buf[..8] == b"Art-Net\0"
                                 && u16::from_le_bytes([buf[8], buf[9]]) == 0x2000
@@ -1698,6 +1693,7 @@ impl Receiver{
 }
 
 pub struct DmxInput {
+    pub timecode:ArtClock,
     pub interface:String,
     pub sync_universe:u16,
     pub dropped:u64,
@@ -1715,6 +1711,7 @@ impl Default for DmxInput {
         Self {
             port: 6454,
             sacn: false,interface:"0.0.0.0".into(),sync_universe:0,dropped:0,stale:false,
+            timecode:Default::default(),
             frames: Arc::new(Mutex::new(Receiver::default())),
             running: Arc::new(AtomicBool::new(false)),
             packets: Arc::new(AtomicU64::new(0)),
@@ -1730,7 +1727,13 @@ impl DmxInput {
 
     #[cfg(test)]
     pub fn start(&mut self, port:u16,sacn:bool)->io::Result<()>{self.listen(port,sacn,Default::default())}
-    pub fn listen(&mut self, port:u16,sacn:bool,mut universes:std::collections::BTreeSet<u16>)->io::Result<()>{
+    pub fn listen(&mut self,port:u16,sacn:bool,universes:std::collections::BTreeSet<u16>)->io::Result<()>{
+        self.start_input(port,sacn,universes,false)
+    }
+    pub fn listen_timecode(&mut self,port:u16)->io::Result<()>{
+        self.start_input(port,false,Default::default(),true)
+    }
+    fn start_input(&mut self,port:u16,sacn:bool,mut universes:std::collections::BTreeSet<u16>,clock_only:bool)->io::Result<()>{
         self.stop();
         let socket = if !sacn && port == 6454 {
             bind_udp_reuse(port).or_else(|_| UdpSocket::bind((Ipv4Addr::UNSPECIFIED, port)))?
@@ -1752,11 +1755,13 @@ impl DmxInput {
         let frames = self.frames.clone();
         let running = self.running.clone();
         let packets = self.packets.clone();
+        let clock=self.timecode.clone();
         let handle = thread::Builder::new().name("dmx input".into()).spawn(move || {
             let mut buf = [0u8; 1024];
             while running.load(Ordering::Acquire) {
                 match socket.recv_from(&mut buf) {
                     Ok((n, std::net::SocketAddr::V4(peer))) => {
+                        if (!sacn && clock.record(&buf[..n])) || clock_only {continue;}
                         if let Ok(mut state)=frames.lock(){
                             if state.receive(&buf[..n],*peer.ip(),sacn,Instant::now()){
                                 packets.fetch_add(1,Ordering::Relaxed);
@@ -1837,17 +1842,42 @@ pub fn arttimecode_packet(seconds: f32, fps: u32) -> [u8; 19] {
     p
 }
 
-#[allow(dead_code)]
-pub fn parse_arttimecode(buf: &[u8]) -> Option<(f32, u32)> {
-    if buf.len() < 19 || &buf[..8] != b"Art-Net\0" { return None; }
-    if u16::from_le_bytes([buf[8], buf[9]]) != 0x9700 { return None; }
-    let frames = buf[14];
-    let secs = buf[15];
-    let mins = buf[16];
-    let hours = buf[17];
-    let fps = match buf[18] { 0 => 24u32, 1 => 25, 2 | 3 => 30, _ => return None };
-    if hours >= 24 || mins >= 60 || secs >= 60 || (frames as u32) >= fps { return None; }
-    Some((hours as f32 * 3600.0 + mins as f32 * 60.0 + secs as f32 + frames as f32 / fps as f32, fps))
+// Reuse an existing Art-Net listener. No DMX merge or ArtPoll reply is
+// enabled just because the operator selected timecode.
+#[derive(Default,Clone)]
+pub struct ArtClock(Arc<Mutex<std::collections::VecDeque<(Instant,TimeSignal)>>>);
+impl ArtClock{
+    pub fn record(&self,packet:&[u8])->bool{
+        let Some(frame)=parse_arttimecode(packet) else{return false;};
+        if let Ok(mut q)=self.0.lock(){
+            if q.len()>=128{q.pop_front();}
+            q.push_back((Instant::now(),frame));
+        }
+        true
+    }
+    pub fn drain(&self)->Vec<(Instant,TimeSignal)>{
+        self.0.lock().map(|mut q|q.drain(..).collect()).unwrap_or_default()
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TimeSignal {
+    Frame {number:u32,fps:u32},
+    DropFrame,
+}
+impl TimeSignal {
+    pub fn hms(hours:u8,minutes:u8,seconds:u8,frames:u8,kind:u8)->Option<Self>{
+        let fps=match kind{0=>24,1=>25,2|3=>30,_=>return None};
+        if hours>=24 || minutes>=60 || seconds>=60 || frames as u32>=fps{return None;}
+        if kind==2{return Some(Self::DropFrame);}
+        let number=(hours as u32*3600+minutes as u32*60+seconds as u32)*fps+frames as u32;
+        Some(Self::Frame{number,fps})
+    }
+}
+
+pub fn parse_arttimecode(buf:&[u8])->Option<TimeSignal>{
+    if buf.len()<19 || &buf[..10]!=b"Art-Net\0\0\x97" || u16::from_be_bytes([buf[10],buf[11]])<14{return None;}
+    TimeSignal::hms(buf[17],buf[16],buf[15],buf[14],buf[18])
 }
 
 pub fn send_arttimecode(dest: &str, seconds: f32, fps: u32) {
@@ -1859,104 +1889,56 @@ pub fn send_arttimecode(dest: &str, seconds: f32, fps: u32) {
 }
 
 /* ---- Timecode Flywheel ---- */
+#[derive(Clone,Copy,Debug,Default,PartialEq,Eq)]
+pub enum TcStatus { #[default] Waiting, Locked, Coasting, Lost }
 
-#[allow(dead_code)]
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum TcStatus { Waiting, Locked, Coasting, Lost }
-
-#[allow(dead_code)]
+#[derive(Default)]
 pub struct TimecodeFlywheel {
-    pub coast_frames: u32,
-    pub jump_confirm_frames: u32,
-    pub status: TcStatus,
-    position: f32,
-    silence_sec: f32,
-    pending_jump: Option<(f32, u32)>,
+    pub status:TcStatus,
+    pub fps:u32,
+    last:Option<(u32,f64)>,
+    pending:Option<(u32,u32,f64,u8)>,
+    pub locate:bool,
 }
 
-impl Default for TimecodeFlywheel {
-    fn default() -> Self {
-        Self {
-            coast_frames: 12,
-            jump_confirm_frames: 3,
-            status: TcStatus::Waiting,
-            position: 0.0,
-            silence_sec: 0.0,
-            pending_jump: None,
-        }
-    }
-}
-
-#[allow(dead_code)]
 impl TimecodeFlywheel {
-    pub fn on_frame(&mut self, seconds: f32, fps: u32) -> Option<f32> {
-        let fps_f = fps.max(1) as f32;
-        let frame_dt = 1.0 / fps_f;
-        let tol = (frame_dt * 4.0).max(0.25);
-
-        if matches!(self.status, TcStatus::Waiting | TcStatus::Lost) {
-            self.position = seconds;
-            self.silence_sec = 0.0;
-            self.pending_jump = None;
-            self.status = TcStatus::Locked;
-            return Some(seconds);
-        }
-
-        if (seconds - self.position).abs() <= tol {
-            self.position = seconds;
-            self.silence_sec = 0.0;
-            self.pending_jump = None;
-            self.status = TcStatus::Locked;
-            return Some(seconds);
-        }
-
-        let confirm = self.jump_confirm_frames.max(1);
-        if confirm <= 1 {
-            self.position = seconds;
-            self.silence_sec = 0.0;
-            self.pending_jump = None;
-            self.status = TcStatus::Locked;
-            return Some(seconds);
-        }
-
-        if let Some((prev_t, count)) = self.pending_jump {
-            if (seconds - prev_t).abs() <= tol {
-                let next_count = count + 1;
-                if next_count >= confirm {
-                    self.position = seconds;
-                    self.silence_sec = 0.0;
-                    self.pending_jump = None;
-                    self.status = TcStatus::Locked;
-                    return Some(seconds);
-                }
-                self.pending_jump = Some((seconds, next_count));
-                return None;
+    const COAST:f64=12.;
+    /// Keep frame numbers integral up to the project start offset. Repeated
+    /// timestamps are not a fresh clock, even when the sender repeats forever.
+    pub fn on_frame(&mut self,number:u32,fps:u32,at:f64)->bool{
+        if !matches!(fps,24|25|30) || number>=86400*fps || !at.is_finite(){return false;}
+        let rate=f64::from(fps);
+        if let Some((prev,when))=self.last{
+            if at<when || (fps==self.fps && number==prev){return false;}
+            let elapsed=(at-when)*rate;
+            let delta=f64::from(number)-f64::from(prev);
+            if self.status==TcStatus::Lost || fps!=self.fps || delta<0. || elapsed>Self::COAST+1e-6 || (delta-elapsed).abs()>4. {
+                let count=match self.pending{
+                    Some((n,r,stamp,k)) if r==fps && at>=stamp && (at-stamp)*rate<=Self::COAST=>{
+                        if n==number{return false;}
+                        if number>n && number-n<=4{k+1}else{1}
+                    }
+                    _=>1,
+                };
+                if count<3{self.pending=Some((number,fps,at,count));return false;}
+                self.locate=true;
             }
-        }
-        self.pending_jump = Some((seconds, 1));
-        None
+        }else{self.locate=true;}
+        self.last=Some((number,at));
+        self.fps=fps;
+        self.status=TcStatus::Locked;
+        self.pending=None;
+        true
     }
 
-    pub fn tick(&mut self, dt: f32, fps: u32) -> Option<f32> {
-        let dt = dt.max(0.0);
-        let fps_f = fps.max(1) as f32;
-        let coast_limit = self.coast_frames as f32 / fps_f;
-        match self.status {
-            TcStatus::Waiting | TcStatus::Lost => None,
-            TcStatus::Locked | TcStatus::Coasting => {
-                self.silence_sec += dt;
-                if self.silence_sec > coast_limit {
-                    self.status = TcStatus::Lost;
-                    None
-                } else {
-                    if self.silence_sec > (1.5 / fps_f) {
-                        self.status = TcStatus::Coasting;
-                    }
-                    self.position += dt;
-                    Some(self.position)
-                }
-            }
-        }
+    /// Clamp against the last packet's capture time, even on a late UI tick.
+    pub fn sample(&mut self,now:f64)->Option<f64>{
+        let (number,at)=self.last?;
+        let fps=f64::from(self.fps);
+        let age=((now-at)*fps).max(0.);
+        self.status=if age>=Self::COAST-1e-6 {TcStatus::Lost}
+            else if age>2.5 {TcStatus::Coasting}else{TcStatus::Locked};
+        Some((f64::from(number)+age.min(Self::COAST))/fps)
     }
 }
 

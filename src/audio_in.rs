@@ -1,16 +1,221 @@
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::VecDeque,
+    collections::{HashMap, VecDeque},
     f32::consts::TAU,
-    sync::{
-        mpsc::{self, Receiver, SyncSender},
-        Mutex, OnceLock,
-    },
+    sync::mpsc::{self, Receiver, SyncSender},
+    time::{Instant,Duration},
 };
 
 pub const AUDIO_SR: usize = 11025;
 const FFT_N: usize = 512;
 const BANDS: usize = 16;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum LiveMusicalState {
+    #[default]
+    Waiting,
+    Silence,
+    Calm,
+    Groove,
+    Build,
+    DropImpact,
+    DropSustain,
+    Breakdown,
+}
+
+impl LiveMusicalState {
+    #[allow(dead_code)]
+    pub fn label(self) -> &'static str {
+        match self {
+            LiveMusicalState::Waiting => "Waiting",
+            LiveMusicalState::Silence => "Silence",
+            LiveMusicalState::Calm => "Calm",
+            LiveMusicalState::Groove => "Groove",
+            LiveMusicalState::Build => "Build",
+            LiveMusicalState::DropImpact => "Drop Impact",
+            LiveMusicalState::DropSustain => "Drop Sustain",
+            LiveMusicalState::Breakdown => "Breakdown",
+        }
+    }
+}
+
+#[allow(dead_code)]
+#[derive(Clone, Debug, PartialEq)]
+pub struct TrackMatch {
+    pub track_index: usize,
+    pub offset_s: f32,
+    pub confidence: f32,
+    pub matched_hashes: usize,
+}
+
+#[allow(dead_code)]
+#[derive(Clone, Debug)]
+pub struct TrackRecognizer {
+    edges: [usize; BANDS + 1],
+    accum_dt: f32,
+    elapsed_s: f32,
+    frames: VecDeque<[u8; 16]>,
+    hashes: VecDeque<(u32, u16)>,
+}
+
+#[allow(dead_code)]
+fn recognizer_edges() -> [usize; BANDS + 1] {
+    let f_min = 60.0f32;
+    let f_max = 5000.0f32;
+    let ratio = f_max / f_min;
+    let mut edges = [1usize; BANDS + 1];
+    for (i, slot) in edges.iter_mut().enumerate() {
+        let hz = f_min * ratio.powf(i as f32 / BANDS as f32);
+        let bin = ((hz * FFT_N as f32) / AUDIO_SR as f32).round() as usize;
+        *slot = bin.clamp(1, FFT_N / 2 - 1);
+    }
+    for i in 1..=BANDS {
+        if edges[i] <= edges[i - 1] {
+            edges[i] = (edges[i - 1] + 1).min(FFT_N / 2);
+        }
+    }
+    edges
+}
+
+impl Default for TrackRecognizer {
+    fn default() -> Self {
+        Self {
+            edges: recognizer_edges(),
+            accum_dt: 0.0,
+            elapsed_s: 0.0,
+            frames: VecDeque::with_capacity(128),
+            hashes: VecDeque::with_capacity(256),
+        }
+    }
+}
+
+#[allow(dead_code)]
+impl TrackRecognizer {
+    pub fn reset(&mut self) {
+        *self = Self::default();
+    }
+
+    pub fn feed_mags(&mut self, mags: &[f32; 256], dt: f32) {
+        let dt = dt.clamp(0.0, 0.5);
+        self.elapsed_s += dt;
+        self.accum_dt += dt;
+        if self.accum_dt < 0.05 && !self.frames.is_empty() {
+            return;
+        }
+        while self.accum_dt >= 0.05 || self.frames.is_empty() {
+            if self.accum_dt >= 0.05 {
+                self.accum_dt -= 0.05;
+            }
+            let mut raw = [0.0f32; BANDS];
+            let mut peak = 1e-6f32;
+            for b in 0..BANDS {
+                let a = self.edges[b];
+                let end = self.edges[b + 1].max(a + 1).min(FFT_N / 2);
+                let mean = mags[a..end].iter().sum::<f32>() / (end - a) as f32;
+                raw[b] = mean;
+                peak = peak.max(mean);
+            }
+            let frame: [u8; 16] = std::array::from_fn(|b| {
+                ((raw[b] / peak).clamp(0.0, 1.0) * 255.0).round() as u8
+            });
+            if self.frames.len() >= 120 {
+                self.frames.pop_front();
+            }
+            self.frames.push_back(frame);
+
+            let n = self.frames.len();
+            if n >= 4 {
+                let t = n - 4;
+                let f = &self.frames[t];
+                let mut b1 = 0usize;
+                let mut v1 = 0u8;
+                let mut b1_2 = 0usize;
+                let mut v2 = 0u8;
+                for (idx, &val) in f.iter().enumerate() {
+                    if val > v1 {
+                        v2 = v1;
+                        b1_2 = b1;
+                        v1 = val;
+                        b1 = idx;
+                    } else if val > v2 {
+                        v2 = val;
+                        b1_2 = idx;
+                    }
+                }
+                let fut = &self.frames[t + 3];
+                let mut b2 = 0usize;
+                let mut fv = 0u8;
+                for (idx, &val) in fut.iter().enumerate() {
+                    if val > fv {
+                        fv = val;
+                        b2 = idx;
+                    }
+                }
+                if v1 >= 8 && fv >= 8 {
+                    let hash = ((b1 as u32) << 12)
+                        | ((b1_2 as u32) << 8)
+                        | ((b2 as u32) << 4)
+                        | 3u32;
+                    let time_ds = ((self.elapsed_s - 0.15).max(0.0) * 10.0)
+                        .round()
+                        .clamp(0.0, u16::MAX as f32) as u16;
+                    if self.hashes.len() >= 240 {
+                        self.hashes.pop_front();
+                    }
+                    self.hashes.push_back((hash, time_ds));
+                }
+            }
+            if self.accum_dt < 0.05 {
+                break;
+            }
+        }
+    }
+
+    pub fn match_library(&self, tracks: &[crate::music::Track]) -> Option<TrackMatch> {
+        if self.hashes.len() < 8 {
+            return None;
+        }
+        let mut live_map: HashMap<u32, Vec<u16>> = HashMap::new();
+        for &(h, t_ds) in &self.hashes {
+            live_map.entry(h).or_default().push(t_ds);
+        }
+
+        let mut best: Option<TrackMatch> = None;
+        for (track_idx, track) in tracks.iter().enumerate() {
+            let Some(fp) = track.fingerprint.as_ref() else {
+                continue;
+            };
+            if fp.hashes.is_empty() {
+                continue;
+            }
+            let mut hist: HashMap<i32, usize> = HashMap::new();
+            for &(h, track_ds) in &fp.hashes {
+                if let Some(live_times) = live_map.get(&h) {
+                    for &live_ds in live_times {
+                        let delta = (track_ds as i32 - live_ds as i32).div_euclid(2);
+                        *hist.entry(delta).or_insert(0) += 1;
+                    }
+                }
+            }
+            if let Some((&best_bin, &count)) = hist.iter().max_by_key(|(_, &c)| c) {
+                let confidence = (count as f32 / self.hashes.len().max(1) as f32).clamp(0.0, 1.0);
+                if count >= 5 && confidence >= 0.15 {
+                    let offset_s = ((best_bin * 2) as f32 * 0.1 + self.elapsed_s)
+                        .clamp(0.0, track.duration.max(0.0));
+                    if best.as_ref().map_or(true, |b| count > b.matched_hashes) {
+                        best = Some(TrackMatch {
+                            track_index: track_idx,
+                            offset_s,
+                            confidence,
+                            matched_hashes: count,
+                        });
+                    }
+                }
+            }
+        }
+        best
+    }
+}
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Genre {
@@ -33,6 +238,7 @@ impl Genre {
         Genre::RockDnb,
     ];
 
+    #[allow(dead_code)]
     pub fn label(self) -> &'static str {
         match self {
             Genre::Auto => "Auto",
@@ -143,6 +349,17 @@ pub struct AudioAnalyzer {
     pub sensitivity: f32,
     pub silence_hold_s: f32,
     pub genre: Genre,
+    pub bands4: [f32; 4],
+    pub kick_pulse: bool,
+    pub snare_pulse: bool,
+    pub hat_pulse: bool,
+    pub build_tension: f32,
+    pub in_breakdown: bool,
+    pub beat_phase: f32,
+    pub bar_beat: u8,
+    pub phrase_bars: u8,
+    pub musical_state: LiveMusicalState,
+    pub last_mags: [f32; 256],
 
     ring: [f32; FFT_N],
     ring_pos: usize,
@@ -159,6 +376,12 @@ pub struct AudioAnalyzer {
     last_drop_s: f32,
     silence_elapsed: f32,
     has_heard_music: bool,
+    ema_b4: [f32; 4],
+    last_kick_s: f32,
+    last_snare_s: f32,
+    last_hat_s: f32,
+    long_vu_ema: f32,
+    drop_sustain_s: f32,
 }
 
 impl Default for AudioAnalyzer {
@@ -175,6 +398,17 @@ impl Default for AudioAnalyzer {
             sensitivity: 0.65,
             silence_hold_s: 2.0,
             genre: Genre::Auto,
+            bands4: [0.0; 4],
+            kick_pulse: false,
+            snare_pulse: false,
+            hat_pulse: false,
+            build_tension: 0.0,
+            in_breakdown: false,
+            beat_phase: 0.0,
+            bar_beat: 0,
+            phrase_bars: 0,
+            musical_state: LiveMusicalState::Waiting,
+            last_mags: [0.0; 256],
 
             ring: [0.0; FFT_N],
             ring_pos: 0,
@@ -191,6 +425,12 @@ impl Default for AudioAnalyzer {
             last_drop_s: -10.0,
             silence_elapsed: 0.0,
             has_heard_music: false,
+            ema_b4: [0.0; 4],
+            last_kick_s: -10.0,
+            last_snare_s: -10.0,
+            last_hat_s: -10.0,
+            long_vu_ema: 0.0,
+            drop_sustain_s: 0.0,
         }
     }
 }
@@ -211,13 +451,27 @@ impl AudioAnalyzer {
         self.elapsed_s += dt;
         self.beat_pulse = false;
         self.drop_detected = false;
+        self.kick_pulse = false;
+        self.snare_pulse = false;
+        self.hat_pulse = false;
 
         if samples.is_empty() {
-            self.vu *= (1.0 - dt * 6.0).clamp(0.0, 1.0);
+            let decay = (1.0 - dt * 6.0).clamp(0.0, 1.0);
+            self.vu *= decay;
             for b in &mut self.spectrum {
-                *b *= (1.0 - dt * 6.0).clamp(0.0, 1.0);
+                *b *= decay;
+            }
+            for b in &mut self.bands4 {
+                *b *= decay;
             }
             self.update_silence(0.0, dt);
+            self.musical_state = if self.waiting_for_music {
+                LiveMusicalState::Waiting
+            } else if self.is_silent {
+                LiveMusicalState::Silence
+            } else {
+                LiveMusicalState::Calm
+            };
             return;
         }
 
@@ -262,6 +516,7 @@ impl AudioAnalyzer {
             self.prev_mags[k] = log_mag;
         }
         flux /= (FFT_N / 2) as f32;
+        self.last_mags = mags;
 
         // 4. 16-band spectrum
         for b in 0..BANDS {
@@ -274,6 +529,51 @@ impl AudioAnalyzer {
             } else {
                 self.spectrum[b] = self.spectrum[b] * 0.78 + norm * 0.22;
             }
+        }
+
+        // 4b. 4-band [sub_bass, low_mid, mid_vocal, high_perc] & transient pulses
+        let hi_mean =
+            (self.spectrum[12] + self.spectrum[13] + self.spectrum[14] + self.spectrum[15]) / 4.0;
+        let hi_peak = self.spectrum[12..16]
+            .iter()
+            .copied()
+            .fold(0.0f32, f32::max);
+        self.bands4 = [
+            (self.spectrum[0] + self.spectrum[1] + self.spectrum[2]) / 3.0,
+            (self.spectrum[3] + self.spectrum[4] + self.spectrum[5] + self.spectrum[6]) / 4.0,
+            (self.spectrum[7]
+                + self.spectrum[8]
+                + self.spectrum[9]
+                + self.spectrum[10]
+                + self.spectrum[11])
+                / 5.0,
+            (hi_mean * 0.5 + hi_peak * 0.5).clamp(0.0, 1.0),
+        ];
+        if !self.is_silent {
+            if self.bands4[0] > self.ema_b4[0] * 1.32 + 0.04
+                && (self.elapsed_s - self.last_kick_s) >= 0.16
+            {
+                self.kick_pulse = true;
+                self.last_kick_s = self.elapsed_s;
+            }
+            let mid_comb = 0.5 * (self.bands4[1] + self.bands4[2]);
+            let mid_ema = 0.5 * (self.ema_b4[1] + self.ema_b4[2]);
+            if mid_comb > mid_ema * 1.35 + 0.04
+                && (self.elapsed_s - self.last_snare_s) >= 0.16
+            {
+                self.snare_pulse = true;
+                self.last_snare_s = self.elapsed_s;
+            }
+            if self.bands4[3] > self.ema_b4[3] * 1.35 + 0.015
+                && (self.elapsed_s - self.last_hat_s) >= 0.08
+            {
+                self.hat_pulse = true;
+                self.last_hat_s = self.elapsed_s;
+            }
+        }
+        let ema_a = (dt * 3.5).clamp(0.02, 0.4);
+        for k in 0..4 {
+            self.ema_b4[k] = self.ema_b4[k] * (1.0 - ema_a) + self.bands4[k] * ema_a;
         }
 
         // 5. Onset flux history & beat detection
@@ -341,6 +641,83 @@ impl AudioAnalyzer {
                 }
             }
         }
+
+        // 6. Build tension, breakdown, PLL beat phase, and musical state
+        if !self.is_silent && dt > 0.0 {
+            let slow_a = (dt * 0.25).clamp(0.005, 0.15);
+            self.long_vu_ema = self.long_vu_ema * (1.0 - slow_a) + self.vu * slow_a;
+
+            // Build tension rises when high_perc is elevated while sub_bass is dipping/low.
+            if self.drop_detected {
+                self.build_tension = 0.0;
+                self.drop_sustain_s = 4.0;
+            } else {
+                if self.drop_sustain_s > 0.0 {
+                    self.drop_sustain_s = (self.drop_sustain_s - dt).max(0.0);
+                }
+                let high_dom = self.bands4[3] > 0.015 && self.bands4[3] > self.bands4[0] * 1.15;
+                if high_dom && self.bands4[0] < 0.25 {
+                    self.build_tension = (self.build_tension + dt * 0.45).clamp(0.0, 1.0);
+                } else {
+                    self.build_tension = (self.build_tension - dt * 0.6).clamp(0.0, 1.0);
+                }
+            }
+
+            // Breakdown when energy drops well below recent sustained average.
+            if self.drop_detected || self.vu > self.long_vu_ema * 0.85 {
+                self.in_breakdown = false;
+            } else if self.has_heard_music
+                && self.long_vu_ema > 0.20
+                && self.vu < self.long_vu_ema * 0.55
+                && self.bands4[0] < 0.20
+            {
+                self.in_breakdown = true;
+            }
+
+            // PLL beat phase & bar/phrase tracking
+            self.beat_phase += dt * (self.bpm.max(30.0) / 60.0);
+            while self.beat_phase >= 1.0 {
+                self.beat_phase -= 1.0;
+                self.bar_beat = (self.bar_beat + 1) % 4;
+                if self.bar_beat == 0 {
+                    self.phrase_bars = (self.phrase_bars + 1) % 8;
+                }
+            }
+            if self.beat_pulse {
+                if self.beat_phase > 0.5 {
+                    self.bar_beat = (self.bar_beat + 1) % 4;
+                    if self.bar_beat == 0 {
+                        self.phrase_bars = (self.phrase_bars + 1) % 8;
+                    }
+                    self.beat_phase = (self.beat_phase - (self.beat_phase - 1.0) * 0.35).rem_euclid(1.0);
+                } else {
+                    self.beat_phase = (self.beat_phase * 0.65).clamp(0.0, 1.0);
+                }
+            }
+            if self.drop_detected {
+                self.beat_phase = 0.0;
+                self.bar_beat = 0;
+                self.phrase_bars = 0;
+            }
+        }
+
+        self.musical_state = if self.waiting_for_music {
+            LiveMusicalState::Waiting
+        } else if self.is_silent {
+            LiveMusicalState::Silence
+        } else if self.drop_detected {
+            LiveMusicalState::DropImpact
+        } else if self.drop_sustain_s > 0.0 && self.bands4[0] > 0.22 {
+            LiveMusicalState::DropSustain
+        } else if self.in_breakdown {
+            LiveMusicalState::Breakdown
+        } else if self.build_tension >= 0.30 {
+            LiveMusicalState::Build
+        } else if self.vu >= 0.22 || self.bands4[0] >= 0.20 {
+            LiveMusicalState::Groove
+        } else {
+            LiveMusicalState::Calm
+        };
     }
 
     fn update_silence(&mut self, rms: f32, dt: f32) {
@@ -394,7 +771,37 @@ impl AudioAnalyzer {
     }
 }
 
-static AUDIO_TX: OnceLock<Mutex<Option<SyncSender<Vec<f32>>>>> = OnceLock::new();
+pub(crate) struct Block{
+    pub pcm:Vec<f32>,
+    pub first:i64,
+    pub at:Instant,
+    pub rate:u32,
+    pub channels:usize,
+}
+
+type Sink=extern "C" fn(*const std::ffi::c_void,*const f32,usize,i64,u64);
+struct SinkContext{tx:SyncSender<Block>,channels:usize,rate:u32}
+struct Capture{
+    handle:usize,
+    _context:Box<SinkContext>,
+    rx:Receiver<Block>,
+}
+
+impl Drop for Capture{
+    fn drop(&mut self){
+        #[cfg(target_os="macos")]
+        unsafe{cf_close_audio_input(self.handle as *mut _);}
+    }
+}
+
+struct LtcInput {
+    device:u32,channel:usize,fps:u32,
+    capture:Option<Capture>,
+    decoder:crate::ltc::Decoder,
+    last:Instant,
+    check:Instant,
+    signal:Option<Instant>,
+}
 
 #[cfg(target_os = "macos")]
 extern "C" {
@@ -405,20 +812,43 @@ extern "C" {
         len: usize,
         is_loopback: *mut std::ffi::c_int,
     ) -> u32;
-    fn cf_open_audio_input(device_id: u32) -> *mut std::ffi::c_void;
+    fn cf_open_audio_input(device_id:u32,channels:u32,rate:u32,context:*const std::ffi::c_void,sink:Sink)->*mut std::ffi::c_void;
+    fn cf_input_channels(device_id:u32)->u32;
+    fn cf_input_rate(device_id:u32)->u32;
+    fn cf_audio_permission(request:i32)->i32;
     fn cf_close_audio_input(handle: *mut std::ffi::c_void);
 }
 
-#[no_mangle]
-pub extern "C" fn lumora_audio_samples(samples: *const f32, count: usize) {
-    if samples.is_null() || count == 0 {
-        return;
+// AudioQueueDispose is synchronous. Each queue keeps its own boxed sender
+// until its last callback has returned, even if a preview desk was dropped.
+extern "C" fn receive(context:*const std::ffi::c_void,samples:*const f32,count:usize,first:i64,age_ns:u64){
+    if context.is_null()||samples.is_null()||count==0||count>512*256{return;}
+    let sink=unsafe{&*context.cast::<SinkContext>()};
+    let Some(at)=Instant::now().checked_sub(Duration::from_nanos(age_ns)) else{return;};
+    let pcm=unsafe{std::slice::from_raw_parts(samples,count)}.to_vec();
+    let _=sink.tx.try_send(Block{pcm,at,first,rate:sink.rate,channels:sink.channels});
+}
+impl Capture {
+    #[cfg(target_os="macos")]
+    fn open(device:u32,channels:u32,rate:u32)->Result<Self,String>{
+        let (tx,rx)=mpsc::sync_channel(64);
+        let context=Box::new(SinkContext{tx,channels:channels as usize,rate});
+        let handle=unsafe{cf_open_audio_input(device,channels,rate,(&*context as *const SinkContext).cast(),receive)} as usize;
+        if handle==0{return Err("Cannot open the selected audio input. Check the device and its format.".into());}
+        Ok(Self{handle,_context:context,rx})
     }
-    let Some(slot) = AUDIO_TX.get() else { return };
-    let Ok(guard) = slot.try_lock() else { return };
-    let Some(tx) = guard.as_ref() else { return };
-    let slice = unsafe { std::slice::from_raw_parts(samples, count) };
-    let _ = tx.try_send(slice.to_vec());
+}
+pub fn input_channels(device:u32)->usize{
+    #[cfg(target_os="macos")]
+    unsafe{return cf_input_channels(device) as usize;}
+    #[cfg(not(target_os="macos"))]
+    {let _=device;0}
+}
+fn permission(request:bool)->i32{
+    #[cfg(target_os="macos")]
+    unsafe{return cf_audio_permission(request as i32);}
+    #[cfg(not(target_os="macos"))]
+    {let _=request;-1}
 }
 
 pub struct LiveAudio {
@@ -428,8 +858,10 @@ pub struct LiveAudio {
     pub selected: usize,
     pub listening: bool,
     pub info: String,
-    handle: usize,
-    rx: Option<Receiver<Vec<f32>>>,
+    capture:Option<Capture>,
+    device:Option<u32>,
+    ltc:Option<LtcInput>,
+    split_music:Vec<f32>,
     since_last_chunk_s: f32,
 }
 
@@ -441,8 +873,7 @@ impl Default for LiveAudio {
             selected: 0,
             listening: false,
             info: String::new(),
-            handle: 0,
-            rx: None,
+            capture:None,device:None,ltc:None,split_music:vec![],
             since_last_chunk_s: 0.0,
         }
     }
@@ -520,35 +951,24 @@ impl LiveAudio {
 
         #[cfg(target_os = "macos")]
         {
-            let device_id = self.devices.get(self.selected).map(|d| d.0).unwrap_or(0);
-            let (tx, rx) = mpsc::sync_channel(64);
-            if let Ok(mut guard) = AUDIO_TX.get_or_init(|| Mutex::new(None)).lock() {
-                *guard = Some(tx);
+            let Some((device_id,name,_))=self.devices.get(self.selected).cloned() else{
+                self.info="No audio input device selected.".into();return;
+            };
+            let shared=self.ltc.as_ref().is_some_and(|l|l.device==device_id);
+            if shared && input_channels(device_id)<2 {
+                self.info="The only input channel is assigned to LTC.".into();return;
             }
-            let handle = unsafe { cf_open_audio_input(device_id) } as usize;
-            if handle != 0 {
-                self.handle = handle;
-                self.rx = Some(rx);
-                self.listening = true;
-                self.since_last_chunk_s = 0.0;
-                self.analyzer.reset();
-                let name = self
-                    .devices
-                    .get(self.selected)
-                    .map(|d| d.1.as_str())
-                    .unwrap_or("Default Input");
-                self.info = format!("Listening: {name}");
-            } else {
-                if let Some(slot) = AUDIO_TX.get() {
-                    if let Ok(mut guard) = slot.lock() {
-                        *guard = None;
-                    }
+            if !shared{
+                match Capture::open(device_id,1,AUDIO_SR as u32){
+                    Ok(input)=>self.capture=Some(input),
+                    Err(e)=>{self.info=e;return;}
                 }
-                self.listening = false;
-                self.info = "Could not open audio input device.".into();
             }
+            self.device=Some(device_id);
+            self.listening=true;
+            self.analyzer.reset();
+            self.info=format!("Listening: {name}");
         }
-
         #[cfg(not(target_os = "macos"))]
         {
             self.listening = false;
@@ -556,22 +976,77 @@ impl LiveAudio {
         }
     }
 
-    pub fn stop(&mut self) {
-        if self.handle != 0 {
-            #[cfg(target_os = "macos")]
-            unsafe {
-                cf_close_audio_input(self.handle as *mut std::ffi::c_void);
-            }
-            self.handle = 0;
+    pub fn stop(&mut self){
+        self.capture=None;
+        self.device=None;
+        self.split_music.clear();
+        self.listening=false;
+        self.since_last_chunk_s=0.;
+    }
+
+    pub fn start_ltc(&mut self,device:u32,channel:usize,fps:u32)->Result<(),String>{
+        self.stop_ltc();
+        if device==0 || input_channels(device)<=channel{return Err("Select a connected LTC input and channel.".into());}
+        if permission(true)<0{return Err("Microphone access denied. Check Privacy & Security in System Settings.".into());}
+        if self.device==Some(device){
+            self.capture=None;
+            self.analyzer.reset();
+            if input_channels(device)<2{self.stop();self.info="Mono input reserved for LTC.".into();}
         }
-        if let Some(slot) = AUDIO_TX.get() {
-            if let Ok(mut guard) = slot.lock() {
-                *guard = None;
+        self.ltc=Some(LtcInput{device,channel,fps,capture:None,decoder:Default::default(),
+            last:Instant::now(),check:Instant::now(),signal:None});
+        Ok(())
+    }
+
+    pub fn stop_ltc(&mut self){
+        if self.ltc.take().is_some() && self.listening && self.capture.is_none(){
+            self.stop();
+            self.info="Shared LTC input stopped.".into();
+        }
+    }
+
+    pub fn ltc_status(&self)->&'static str{
+        match &self.ltc{
+            Some(l) if l.capture.is_none()=>"Waiting for microphone access",
+            Some(l) if l.signal.is_none_or(|t|t.elapsed()>Duration::from_millis(500))=>"Input open · no valid LTC",
+            Some(_)=>"LTC detected",
+            None=>""
+        }
+    }
+
+    pub fn poll_ltc(&mut self)->Result<Vec<(Instant,crate::output::TimeSignal)>,String>{
+        let mut frames=vec![];
+        let Some(l)=&mut self.ltc else{return Ok(frames);};
+        #[cfg(target_os="macos")]
+        if l.capture.is_none(){
+            match permission(false){
+                0=>return Ok(frames),
+                1=>{},
+                _=>return Err("Microphone access denied.".into())
+            }
+            let rate=unsafe{cf_input_rate(l.device)};
+            let channels=input_channels(l.device);
+            if channels<=l.channel{return Err("LTC device or channel disconnected.".into());}
+            if rate==0{return Err("LTC input needs 32–192 kHz audio.".into());}
+            l.capture=Some(Capture::open(l.device,channels as u32,rate)?);
+            l.last=Instant::now(); l.check=l.last;
+        }
+        let Some(capture)=&l.capture else{return Err("LTC capture requires macOS.".into());};
+        if l.check.elapsed()>=Duration::from_millis(500){
+            l.check=Instant::now();
+            if input_channels(l.device)!=capture._context.channels || permission(false)<1{
+                return Err("LTC input disconnected or permission revoked.".into());
             }
         }
-        self.rx = None;
-        self.listening = false;
-        self.since_last_chunk_s = 0.0;
+        let shared=self.device==Some(l.device) && self.listening;
+        for block in capture.rx.try_iter().take(64){
+            if block.at.elapsed()>Duration::from_millis(250){l.decoder=Default::default();continue;}
+            l.last=Instant::now();
+            l.decoder.feed(&block,l.channel,l.fps,shared.then_some(&mut self.split_music),&mut frames);
+        }
+        if l.last.elapsed()>Duration::from_secs(1){return Err("LTC input stopped delivering audio.".into());}
+        if !frames.is_empty(){l.signal=Some(Instant::now());}
+        Ok(frames)
     }
 
     pub fn poll(&mut self, dt: f32) {
@@ -582,10 +1057,9 @@ impl LiveAudio {
         }
 
         let mut chunks = Vec::new();
-        if let Some(rx) = &self.rx {
-            while let Ok(buf) = rx.try_recv() {
-                chunks.push(buf);
-            }
+        if !self.split_music.is_empty(){chunks.push(std::mem::take(&mut self.split_music));}
+        if let Some(capture)=&self.capture{
+            chunks.extend(capture.rx.try_iter().take(64).map(|b|b.pcm));
         }
 
         if chunks.is_empty() {
@@ -700,5 +1174,128 @@ mod tests {
             a.bpm
         );
         assert!(drops >= 1, "expected at least 1 drop detected, got {drops}");
+    }
+
+    #[test]
+    fn audio_in_detects_4band_build_tension_breakdown_and_pll_beats() {
+        let mut a = AudioAnalyzer::default();
+        a.genre = Genre::Edm;
+        let dt = 512.0 / AUDIO_SR as f32;
+        let beat_samples = AUDIO_SR / 2;
+
+        // 1. Groove phase (4s, 120 BPM kicks + bass)
+        let mut groove = vec![0.0f32; AUDIO_SR * 4];
+        for i in 0..groove.len() {
+            let t = i as f32 / AUDIO_SR as f32;
+            let pos = (i % beat_samples) as f32 / AUDIO_SR as f32;
+            let kick = if pos < 0.1 {
+                0.7 * (-pos * 30.0).exp() * (TAU * 70.0 * pos).sin()
+            } else {
+                0.15 * (TAU * 90.0 * t).sin()
+            };
+            groove[i] = kick + 0.10 * (TAU * 600.0 * t).sin();
+        }
+        let mut saw_kick = false;
+        let mut phase_moved = false;
+        let mut bar_beats_seen = std::collections::BTreeSet::new();
+        for chunk in groove.chunks(512) {
+            a.feed_samples(chunk, dt);
+            saw_kick |= a.kick_pulse;
+            if a.beat_phase > 0.1 && a.beat_phase < 0.9 {
+                phase_moved = true;
+            }
+            bar_beats_seen.insert(a.bar_beat);
+        }
+        assert!(saw_kick, "expected kick_pulse during groove");
+        assert!(phase_moved, "expected PLL beat_phase to advance");
+        assert!(bar_beats_seen.len() >= 3, "expected bar_beat to cycle, got {bar_beats_seen:?}");
+        assert!(a.bands4[0] > 0.15, "expected sub_bass > 0.15, got {:?}", a.bands4);
+
+        // 2. Build phase (3s, 8th-note high-freq snare/hat roll, no sub-bass)
+        let mut build = vec![0.0f32; AUDIO_SR * 3];
+        let eighth_samples = AUDIO_SR / 4;
+        for i in 0..build.len() {
+            let t = i as f32 / AUDIO_SR as f32;
+            let pos = (i % eighth_samples) as f32 / AUDIO_SR as f32;
+            let env = if pos < 0.06 { (-pos * 35.0).exp() } else { 0.12 };
+            build[i] = env * (0.55 * (TAU * 2800.0 * t).sin() + 0.35 * (TAU * 3600.0 * t).sin());
+        }
+        let mut max_tension = 0.0f32;
+        let mut saw_hat = false;
+        for chunk in build.chunks(512) {
+            a.feed_samples(chunk, dt);
+            max_tension = max_tension.max(a.build_tension);
+            saw_hat |= a.hat_pulse;
+        }
+        assert!(max_tension > 0.30, "expected build_tension > 0.30, got {max_tension}");
+        assert!(saw_hat, "expected hat_pulse during high-freq build");
+        assert_eq!(a.musical_state, LiveMusicalState::Build);
+
+        // 3. Breakdown phase (3s, soft quiet pad)
+        let mut breakdown = vec![0.0f32; AUDIO_SR * 3];
+        for i in 0..breakdown.len() {
+            let t = i as f32 / AUDIO_SR as f32;
+            breakdown[i] = 0.04 * (TAU * 440.0 * t).sin();
+        }
+        let mut saw_breakdown = false;
+        for chunk in breakdown.chunks(512) {
+            a.feed_samples(chunk, dt);
+            saw_breakdown |= a.in_breakdown;
+        }
+        assert!(saw_breakdown, "expected in_breakdown to trigger on quiet pad after groove/build");
+    }
+
+    #[test]
+    fn track_recognizer_matches_live_audio_offset_and_rejects_unknown() {
+        // Build a 12s synthetic melodic track with varying frequencies so constellation hashes are unique
+        let dur_s = 12usize;
+        let n = AUDIO_SR * dur_s;
+        let samples: Vec<f32> = (0..n)
+            .map(|i| {
+                let t = i as f32 / AUDIO_SR as f32;
+                let step = (t * 4.0) as usize;
+                let freqs = [110.0, 220.0, 440.0, 880.0, 330.0, 660.0, 1400.0, 2400.0];
+                let f1 = freqs[(step * 7 + step * step) % freqs.len()];
+                let f2 = freqs[(step * 5 + 3 + (step / 4)) % freqs.len()];
+                0.5 * (TAU * f1 * t).sin() + 0.35 * (TAU * f2 * t).sin()
+            })
+            .collect();
+        let track = crate::music::analyze(&samples).expect("analyze track");
+        let library = vec![track];
+
+        // Feed live audio starting at offset 4.0s for 3.5s
+        let mut analyzer = AudioAnalyzer::default();
+        let mut rec = TrackRecognizer::default();
+        let start_idx = AUDIO_SR * 4;
+        let end_idx = AUDIO_SR * 7 + AUDIO_SR / 2;
+        let dt = 512.0 / AUDIO_SR as f32;
+        for chunk in samples[start_idx..end_idx].chunks(512) {
+            analyzer.feed_samples(chunk, dt);
+            rec.feed_mags(&analyzer.last_mags, dt);
+        }
+
+        let m = rec.match_library(&library).expect("expected TrackMatch");
+        assert_eq!(m.track_index, 0);
+        assert!(
+            (m.offset_s - 7.5).abs() < 1.2,
+            "expected matched offset near 7.5s, got {}",
+            m.offset_s
+        );
+        assert!(m.matched_hashes >= 5);
+
+        // Unknown constant-frequency audio should be rejected
+        rec.reset();
+        analyzer.reset();
+        let unknown: Vec<f32> = (0..AUDIO_SR * 3)
+            .map(|i| 0.4 * (TAU * 173.0 * i as f32 / AUDIO_SR as f32).sin())
+            .collect();
+        for chunk in unknown.chunks(512) {
+            analyzer.feed_samples(chunk, dt);
+            rec.feed_mags(&analyzer.last_mags, dt);
+        }
+        assert!(
+            rec.match_library(&library).is_none(),
+            "expected unknown audio to be rejected"
+        );
     }
 }

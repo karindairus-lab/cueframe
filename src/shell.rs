@@ -384,7 +384,9 @@ impl Desk {
                 // The right-hand group is laid out first; the left group gets what is left and
                 // truncates its one line of text, so nothing overprints at small widths.
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    ui.label(RichText::new(tc(self.playhead, self.show.fps)).monospace().size(12.).color(if self.tc_run { INFO } else { MUTED }));
+                    let time=tc(self.playhead,self.show.fps);
+                    let live=if self.tc.preview.is_some(){format!("Live · {time}")}else{time};
+                    ui.label(RichText::new(live).monospace().size(12.).color(if self.tc_run { INFO } else { MUTED }));
                     small(ui, format!("{} fps", self.preview_fps()));
                     let gpu_on = self.use_gpu && self.gpu.is_some();
                     badge(ui, if gpu_on { INFO } else { MUTED }, if gpu_on { "GPU" } else { "CPU" });
@@ -452,6 +454,7 @@ impl Desk {
         } else {
             // The cue comes first: when space runs out, the fixture and stage summary is cut instead.
             if let Some(c) = self.cue.and_then(|i| self.show.cues.get(i).map(|c| (i, c))) {
+                if self.tc.preview.is_some() { add(&mut job,"Live",11.5,MUTED); }
                 add(&mut job, &format!("Cue {:02} · {}", c.0 + 1, c.1.name), 11.5, ACCENT_HI);
             }
             let n = self.show.fixtures.len();
@@ -474,7 +477,8 @@ impl Desk {
             self.strobe_pad = false;
         }
         let programming = self.screen.mode() == Mode::Program;
-        let inspector = (self.screen == Screen::Stage || programming) && !self.big && self.sidebar && width > 760.;
+        let watching = self.screen == Screen::Cues && (self.tc.monitor || self.tc.map_zoom>0);
+        let inspector = (self.screen == Screen::Stage || programming) && !watching && !self.big && self.sidebar && width > 760.;
         if inspector {
             SidePanel::right("inspector")
                 .resizable(true)

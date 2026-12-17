@@ -1302,6 +1302,305 @@ fn beam_visibility_affects_only_air_and_roundtrips() {
 }
 
 #[test]
+fn opening_the_timecode_editor_preserves_generated_cues_and_zero_holds(){
+    let (mut d,c)=desk();
+    d.show.music=Some(synthetic_wave5_track());
+    d.show.cues.clear();
+    d.generate_first_show().unwrap();
+    assert!(d.show.cues.iter().any(|row|row.hold==0. && row.is_generated()));
+    let original=d.show.cues.clone();
+    d.dirty=false;
+    d.go_to(Screen::Cues);
+    for i in 0..3{
+        let view=frame(&mut d,&c,WIDE,0.1*(i+1) as f64,vec![]);
+        for (row,before) in d.show.cues.iter().zip(&original){
+            assert_eq!(row,before);
+        }
+        assert!(!d.dirty);
+        if i>0{
+            let labels=texts(&view);
+            assert!(labels.iter().any(|(s,_)|s.starts_with("01+")));
+        }
+    }
+}
+
+#[test]
+fn movement_controls_keep_the_full_cue_name_and_change_only_the_position_fade() {
+    let (mut d,c)=desk();
+    let mut row=d.show.cues[0].clone();
+    row.track=d.show.tracks.len();
+    d.show.tracks.push("Beams & Movers".into());
+    row.name="[AI] Beams & Movers · Wave 2".into();
+    row.generated=Some(true);
+    row.at=4.;
+    row.fade=0.5;
+    row.delay=0.25;
+    row.hold=0.;
+    row.pos_fade=Some(3.725);
+    assert!((row.end_time()-7.975).abs()<0.001);
+    d.show.cues=vec![row.clone()];
+    d.go_to(Screen::Cues);
+    d.add_or_select_media_slot(synthetic_wave5_track());
+    let size=WIDE;
+    let mut t=0.2;
+    frame(&mut d,&c,size,0.1,vec![]);
+    let all=texts(&frame(&mut d,&c,size,t,vec![]));
+    assert!(all.iter().any(|(s,r)|s=="×" && r.top()>600. && r.right()<=size.x-295. && r.bottom()<=size.y-32.));
+    assert!(all.iter().any(|(s,_)|s=="Wave 2"));
+    assert_eq!(d.show.cues[0],row);
+    let reset=all.iter().find(|(s,_)|s=="↺").unwrap().1.center();
+    let out=press_at(&mut d,&c,size,&mut t,reset);
+    assert_eq!(d.show.cues[0].pos_fade,None);
+    assert!(!d.show.cues[0].is_generated());
+    assert!(texts(&out).iter().any(|(s,_)|s=="Wave 2"));
+    let separate=texts(&out).into_iter().find(|(s,_)|s=="= Fade").unwrap().1.center();
+    press_at(&mut d,&c,size,&mut t,separate);
+    let edited=&d.show.cues[0];
+    assert_eq!(edited.pos_fade,Some(0.5));
+    assert_eq!((edited.fade,edited.at,edited.delay),(0.5,4.,0.25));
+    assert_eq!(edited.name,row.name);
+}
+
+#[test]
+fn beam_combo_choices_keep_parallel_lines_or_restore_mirroring() {
+    use crate::auto_director::BeamCombo;
+    let (mut d,c)=desk();
+    d.go_to(Screen::Cues);
+    assert_eq!(d.ai_cfg.beam_combo,BeamCombo::Mix);
+    let original=d.show.cues.clone();
+    let mut t=0.1;
+    frame(&mut d,&c,WIDE,t,vec![]);
+    for (label,expected,parallel) in [
+        ("Parallel",BeamCombo::Chase,true),
+        ("Combo · Pair chase",BeamCombo::Chase,true),
+        ("Inward spiral",BeamCombo::Spiral,false),
+        ("Combo · Inward spiral",BeamCombo::Spiral,false),
+        ("Prism beams",BeamCombo::Prism,false),
+        ("Combo · Prism beams",BeamCombo::Prism,false),
+        ("Slow",BeamCombo::Prism,false),
+    ] {
+        t+=0.1;
+        let labels=texts(&frame(&mut d,&c,WIDE,t,vec![]));
+        let rect=labels.iter().find(|(s,_)|s.starts_with(label)).unwrap_or_else(||panic!("missing {label}")).1;
+        assert!(Rect::from_min_size(Pos2::ZERO,WIDE).contains_rect(rect));
+        press_at(&mut d,&c,WIDE,&mut t,rect.center());
+        assert_eq!((d.ai_cfg.beam_combo,d.ai_cfg.parallel_beams),(expected,parallel),"{label}");
+        assert_eq!(d.show.cues,original);
+    }
+    assert_eq!((d.ai_cfg.prism_rays,d.ai_cfg.hit_rate),(8,crate::auto_director::HitRate::Slow));
+}
+
+#[test]
+fn changing_motion_waits_for_regeneration_and_keeps_the_brief() {
+    use crate::auto_director::MotionGenre;
+    let (mut d,c)=desk();
+    d.go_to(Screen::Cues);
+    let dir=Scratch::new("motion-compare");
+    d.path=Some(dir.0.join("original.lumora"));
+    d.ai_cfg.brief="EDM festival".into();
+    d.show.music=Some(synthetic_wave5_track());
+    d.show.cues.clear();
+    d.generate_first_show().unwrap();
+    let solo=crate::model::Cue{name:"Manual GO".into(),track:0,scene:d.show.scenes[0].id,timed:false,..Default::default()};
+    d.show.cues.push(solo.clone());
+    let before=d.show.cues.clone();
+    let mut t=0.1;
+    let size=Vec2::new(1440.,900.);
+    frame(&mut d,&c,size,t,vec![]);
+    t+=0.1;
+    let labels=texts(&frame(&mut d,&c,size,t,vec![]));
+    for name in ["Auto · EDM","Ballad","Rock","Hip-Hop / R&B","Pop / Dance","Static","Techno / House"] {
+        let r=labels.iter().find(|(s,_)|s==name).unwrap_or_else(||panic!("missing {name}")).1;
+        assert!(Rect::from_min_size(Pos2::ZERO,size).contains_rect(r),"{name} {r:?}");
+        if name=="Techno / House"{press_at(&mut d,&c,size,&mut t,r.center());}
+    }
+    assert_eq!(d.ai_cfg.motion_genre,MotionGenre::Techno);
+    assert!(labels.iter().any(|(s,_)|s=="Mirror"));
+    assert!(!d.ai_cfg.parallel_beams);
+    let parallel=labels.iter().find(|(s,_)|s=="Parallel").unwrap().1.center();
+    press_at(&mut d,&c,size,&mut t,parallel);
+    assert!(d.ai_cfg.parallel_beams);
+    assert_eq!(d.ai_cfg.brief,"EDM festival");
+    assert_eq!(d.show.cues,before);
+    assert!(d.dirty && d.alternate.is_none());
+    let button=labels.iter().find(|(s,_)|s=="Create B · Beams").unwrap().1.center();
+    let lane=d.show.tracks.iter().position(|s|s==crate::auto_director::MOTION_TRACK).unwrap();
+    d.tc.locked.insert(lane);
+    press_at(&mut d,&c,size,&mut t,button);
+    assert!(d.alternate.is_none());
+    d.tc.locked.remove(&lane);
+    press_at(&mut d,&c,size,&mut t,button);
+    let b=&d.alternate.as_ref().unwrap_or_else(||panic!("{}",d.msg)).show;
+    assert_eq!(d.show.cues,before);
+    assert!(b.cues.contains(&solo));
+    assert_eq!(before.iter().filter(|c|c.track!=lane).collect::<Vec<_>>(),b.cues.iter().filter(|c|c.track!=lane).collect::<Vec<_>>());
+    assert!(b.cues.iter().any(|c|c.name.contains("Fold")));
+}
+
+#[test]
+fn compact_vietnamese_cues_can_scroll_to_the_motion_controls(){
+    for size in [Vec2::new(640.,460.),Vec2::new(800.,550.)] {
+        let (mut d,c)=desk();
+        d.lang=crate::i18n::Lang::Vi;
+        d.show.cues.clear();
+        d.add_or_select_media_slot(synthetic_wave5_track());
+        d.generate_first_show().unwrap();
+        d.go_to(Screen::Cues);
+        let mut t=0.1;
+        frame(&mut d,&c,size,t,vec![]);
+        let mut found=false;
+        for _ in 0..12 {
+            t+=0.1;
+            let view=frame(&mut d,&c,size,t,vec![
+                Event::PointerMoved(Pos2::new(265.,350.)),
+                Event::MouseWheel{unit:egui::MouseWheelUnit::Point,delta:Vec2::new(0.,-44.),modifiers:Modifiers::NONE}
+            ]);
+            let all=texts(&view);
+            if let Some((_,r))=all.iter().find(|(s,r)|s=="Tạo bản B · Beam" && r.bottom()<size.y-40.) {
+                assert!(r.right()<size.x);
+                for name in ["Đội hình tia","Đối xứng","Song song"] {
+                    assert!(all.iter().any(|(s,rect)|s==name && rect.right()<size.x && rect.bottom()<size.y-40.),"{name} at {size:?}");
+                }
+                found=true;
+                break;
+            }
+        }
+        assert!(found,"missing motion controls at {size:?}");
+    }
+}
+
+#[test]
+fn music_map_keeps_the_song_and_original_cues_when_trying_a_new_rate() {
+    use crate::auto_director::HitRate;
+    for size in [Vec2::new(640.,460.),WIDE] {
+        let (mut d,c)=desk();
+        let dir=Scratch::new("map-rate");
+        d.path=Some(dir.0.join("original.lumora"));
+        d.go_to(Screen::Cues);
+        d.show.music=Some(synthetic_wave5_track());
+        d.show.cues.clear();
+        d.generate_first_show().unwrap();
+        let original=d.show.cues.clone();
+        let bpm=d.show.bpm;
+        let mut t=0.1;
+        frame(&mut d,&c,size,t,vec![]);
+        for (label,zoom) in [("Music map",1),("Slow",1),("+",2),("Full song",1),("Create B",1)] {
+            t+=0.1;
+            let all=texts(&frame(&mut d,&c,size,t,vec![]));
+            let rect=all.iter().find(|(s,_)|s==label).unwrap_or_else(||panic!("missing {label} at {size:?}")).1;
+            assert!(Rect::from_min_size(Pos2::ZERO,size).contains_rect(rect),"{label} at {rect:?}");
+            if label!="Music map" {assert!(!all.iter().any(|(s,_)|s=="Programmer"));}
+            press_at(&mut d,&c,size,&mut t,rect.center());
+            assert_eq!(d.tc.map_zoom,zoom,"{label} at {size:?}");
+            assert_eq!(d.show.cues,original);
+        }
+        assert_eq!(d.ai_cfg.hit_rate,HitRate::Slow);
+        t+=0.1;
+        let versions=texts(&frame(&mut d,&c,size,t,vec![]));
+        for action in ["Preview A","Preview B","Use B"] {
+            assert!(versions.iter().any(|(name,_)|name==action));
+        }
+        let b=&d.alternate.as_ref().expect("saved version B").show;
+        assert_eq!(b.bpm,bpm);
+        let chase:Vec<_>=b.cues.iter().filter(|c|c.is_generated()).filter_map(|c|b.scene(c.scene))
+            .flat_map(|sc|sc.looks.values()).filter(|p|p.fx==8).collect();
+        assert!(!chase.is_empty() && chase.iter().all(|p|p.beats==8.));
+        d.play_timecode(true);
+        assert!(d.tc.monitor && d.tc.map_zoom==1);
+        d.pause_timecode();
+        t+=0.1;
+        let all=texts(&frame(&mut d,&c,size,t,vec![]));
+        assert!(all.iter().any(|(s,_)|s=="High angle"));
+        assert!(d.pyro_locked && !d.output.enabled());
+        d.reset_timecode();
+        assert_eq!(d.tc.map_zoom,0);
+    }
+}
+
+#[test]
+fn timecode_with_music_shows_the_stage_without_moving_the_editor_camera() {
+    for size in [Vec2::new(640.,460.),WIDE] {
+        let (mut d,c)=desk();
+        d.go_to(Screen::Cues);
+        d.show.music=Some(synthetic_wave5_track());
+        d.show.cues.clear();
+        d.generate_first_show().unwrap();
+        let camera=d.camera.eye();
+        let grid=d.grid;
+        let mut t=0.1;
+        frame(&mut d,&c,size,t,vec![]);
+        d.play_timecode(true);
+        assert!(d.tc_run && d.tc.monitor);
+        // The synthetic track has no file. Pause before the UI tick opens the real audio device.
+        d.pause_timecode();
+        assert!(d.tc.monitor);
+        for label in ["High angle","Edit cues"] {
+            t+=0.1;
+            let labels=texts(&frame(&mut d,&c,size,t,vec![]));
+            let r=labels.iter().find(|(s,_)|s==label).unwrap().1;
+            assert!(Rect::from_min_size(Pos2::ZERO,size).contains_rect(r));
+            assert!(!labels.iter().any(|(s,_)|s=="Programmer"));
+            assert!(labels.iter().any(|(s,_)|s=="Blackout"));
+            press_at(&mut d,&c,size,&mut t,r.center());
+            assert!(!d.tc_run && d.tc.overhead && d.grid==grid && (d.camera.eye()-camera).len()<0.001);
+        }
+        assert!(!d.tc.monitor);
+        d.reset_timecode();
+        assert!(!d.tc_run && !d.tc.monitor && d.pyro_locked && !d.output.enabled());
+    }
+}
+
+#[test]
+fn timecode_play_and_clock_sources_are_accessible_on_small_and_large_screens(){
+    use crate::desk::ClockSource;
+    for size in [Vec2::new(640.,460.),Vec2::new(800.,550.),Vec2::new(1440.,900.)]{
+        let (mut d,c)=desk();
+        d.go_to(Screen::Cues);
+        let mut t=0.1;
+        frame(&mut d,&c,size,t,vec![]);
+        let get=|all:&[(String,Rect)],label:&str|{
+            let rect=all.iter().find(|(s,_)|s==label).unwrap_or_else(||panic!("Missing {label} at {size:?}")).1;
+            assert!(rect.left()>=0. && rect.right()<=size.x+1.,"{label} {rect:?} at {size:?}");
+            rect
+        };
+        t+=0.1;
+        let labels=texts(&frame(&mut d,&c,size,t,vec![]));
+        let label=if labels.iter().any(|(s,_)|s=="▶ Play"){"▶ Play"}else{"▶ Play timecode"};
+        let button=get(&labels,label);
+        get(&labels,"Preview");get(&labels,"Live");
+        press_at(&mut d,&c,size,&mut t,button.center());
+        assert!(d.tc_run);
+        t+=0.1;
+        let pause=get(&texts(&frame(&mut d,&c,size,t,vec![])),"Pause");
+        press_at(&mut d,&c,size,&mut t,pause.center());
+        assert!(!d.tc_run);
+        d.go_to(Screen::Output);
+        for src in [ClockSource::Mtc,ClockSource::Art,ClockSource::Ltc]{
+            d.external.source=src;
+            t+=0.15;
+            frame(&mut d,&c,size,t,vec![]);
+            t+=0.1;
+            let mut all=texts(&frame(&mut d,&c,size,t,vec![]));
+            for _ in 0..8{
+                if all.iter().any(|(s,r)|s=="MTC Out" && r.bottom()<size.y-24.){break;}
+                t+=0.08;
+                all=texts(&frame(&mut d,&c,size,t,vec![
+                    Event::PointerMoved(Pos2::new(220.,240.)),
+                    Event::MouseWheel{unit:egui::MouseWheelUnit::Point,delta:Vec2::new(0.,-55.),modifiers:Modifiers::NONE}
+                ]));
+            }
+            for label in [src.label(),"Follow","Clock start","Art-Net TC Out","MTC Out"]{
+                get(&all,label);
+            }
+            if src==ClockSource::Ltc{
+                for label in ["Scan audio","Select input","25 fps"]{get(&all,label);}
+            }
+        }
+        assert!(!d.output.enabled() && !d.external.follow);
+    }
+}
+
+#[test]
 fn outputs_subtabs_render_and_live_test_restores_overrides() {
     let (mut d, c) = desk();
     assert_eq!(d.output_subtab, 0);
@@ -1859,4 +2158,265 @@ fn wave4_visual_view_i18n_keys_cover_all_languages() {
         assert!(tone.right() < agx.left() && shadows.right() < standard.left(), "label and chips overlap in {lang:?}");
         assert!((get(tr(lang, "High")).center().y - shadows.center().y).abs() < 8., "Shadows chips wrapped in {lang:?}");
     }
+}
+
+#[test]
+fn auto_show_i18n_keys_cover_all_four_languages() {
+    use crate::i18n::{tr, Lang, AUTO_SHOW_KEYS};
+    let mut seen = std::collections::HashSet::new();
+    for &key in AUTO_SHOW_KEYS {
+        assert!(seen.insert(key), "duplicate Wave 5 key: {key}");
+        assert_eq!(tr(Lang::En, key), key);
+        for lang in Lang::ALL {
+            let s = tr(lang, key);
+            assert!(!s.trim().is_empty(), "{key} empty in {lang:?}");
+            assert!(!s.to_lowercase().contains("cueframe"), "{key} in {lang:?}");
+            if lang != Lang::En {
+                assert_ne!(s, key, "{key} falls back to English in {lang:?}");
+            }
+        }
+    }
+}
+
+fn synthetic_wave5_track() -> crate::music::Track {
+    use crate::{
+        music::{AudioFingerprint, SectionKind, Track, TrackSection},
+        visual_sync::{VisualTimeline, VisualTimelineFrame, FLAG_SCENE_CUT},
+    };
+    Track {
+        ending:None,
+        path: "demo_set.mp4".into(),
+        bpm: 128.0,
+        first: 0.0,
+        duration: 32.0,
+        sections: vec![0.0, 8.0, 16.0, 24.0],
+        waveform: vec![0.4; 64],
+        spectrum: vec![[120; 16]; 32],
+        labeled_sections: vec![
+            TrackSection { start_s: 0.0, end_s: 8.0, kind: SectionKind::Intro, energy: 0.25 },
+            TrackSection { start_s: 8.0, end_s: 16.0, kind: SectionKind::Build, energy: 0.65 },
+            TrackSection { start_s: 16.0, end_s: 24.0, kind: SectionKind::Drop, energy: 0.95 },
+            TrackSection { start_s: 24.0, end_s: 32.0, kind: SectionKind::Outro, energy: 0.30 },
+        ],
+        beats: (0..64).map(|i| i as f32 * 0.5).collect(),
+        drops: vec![16.0],
+        bands4: vec![[128, 128, 128, 128]; 32],
+        has_video: true,
+        visual_timeline: Some(VisualTimeline {
+            sample_fps: 2.0,
+            duration_s: 32.0,
+            frames: (0..64)
+                .map(|i| VisualTimelineFrame {
+                    primary_rgb: [245, 165, 36],
+                    secondary_rgb: [91, 200, 232],
+                    accent_rgb: [255, 255, 255],
+                    luma: 180,
+                    flux: if i == 32 { 220 } else { 30 },
+                    flags: if i == 32 { FLAG_SCENE_CUT } else { 0 },
+                })
+                .collect(),
+            scene_cuts: vec![16.0],
+        }),
+        hits: vec![2.,8.,14.,16.,22.],
+        fingerprint: Some(AudioFingerprint { hashes: vec![(0x1234_5678, 1), (0x9abc_def0, 4)] }),
+    }
+}
+
+#[test]
+fn auto_show_ui_renders_wide_and_narrow_with_zero_violet_chrome() {
+    no_violet_chrome_remains();
+    for size in [Vec2::new(1440., 900.), Vec2::new(800., 520.)] {
+        let (mut d, c) = desk();
+        d.show.music = Some(synthetic_wave5_track());
+
+        // Show screen -> AI / Audio dock (Live Auto Director)
+        d.go_to(Screen::Perform);
+        d.show_dock_tab = 3;
+        frame(&mut d, &c, size, 0.1, vec![]);
+        let out = frame(&mut d, &c, size, 0.2, vec![]);
+        let all = texts(&out);
+        assert!(
+            all.iter().any(|(s, _)| s == "LIVE AUTO DIRECTOR"),
+            "LIVE AUTO DIRECTOR missing at {size:?}"
+        );
+        assert!(
+            all.iter().any(|(s, _)| s == "Auto Haze"),
+            "Auto Haze missing in Show dock at {size:?}"
+        );
+
+        // Cues screen -> Reference audio & Auto-Show Studio
+        d.go_to(Screen::Cues);
+        frame(&mut d, &c, size, 0.3, vec![]);
+        let mut out = frame(&mut d, &c, size, 0.4, vec![]);
+        let mut all = texts(&out);
+        for needle in [
+            "Reference audio & Auto-Show Studio",
+            "Load Audio / Video…",
+            "Sync to LED Wall",
+            "Save to Setlist",
+            "✨ Auto-Generate Show",
+        ] {
+            assert!(
+                all.iter().any(|(s, _)| s == needle),
+                "Missing '{needle}' in Cues at {size:?}"
+            );
+        }
+        if size.y < 600. && !all.iter().any(|(s, _)| s == "Multi-Lane Cue Timeline") {
+            let hover = all
+                .iter()
+                .find(|(s, _)| s == "✨ Auto-Generate Show")
+                .unwrap()
+                .1
+                .center();
+            for step in 0..8 {
+                out = frame(
+                    &mut d,
+                    &c,
+                    size,
+                    0.5 + step as f64 * 0.05,
+                    vec![
+                        Event::PointerMoved(hover),
+                        Event::MouseWheel {
+                            unit: egui::MouseWheelUnit::Point,
+                            delta: Vec2::new(0., -80.),
+                            modifiers: Modifiers::NONE,
+                        },
+                    ],
+                );
+                all = texts(&out);
+                if all.iter().any(|(s, _)| s == "Multi-Lane Cue Timeline") {
+                    break;
+                }
+            }
+        }
+        assert!(
+            all.iter().any(|(s, _)| s == "Multi-Lane Cue Timeline"),
+            "Missing 'Multi-Lane Cue Timeline' in Cues at {size:?}"
+        );
+    }
+}
+
+#[test]
+fn auto_show_cues_multilane_timeline_and_auto_haze_toggle() {
+    let (mut d, c) = desk();
+    let dir=crate::checks::Scratch::new("version-ui");
+    d.path=Some(dir.0.join("original.lumora"));
+    let before=d.show.cues.clone();
+    d.show.music = Some(synthetic_wave5_track());
+    d.go_to(Screen::Cues);
+    let mut t = 0.1;
+    frame(&mut d, &c, WIDE, t, vec![]);
+    t += 0.1;
+    let out = frame(&mut d, &c, WIDE, t, vec![]);
+    let all = texts(&out);
+
+    for needle in ["Mute", "Lock", "Regen", "Auto Haze", "Save to Setlist", "✨ Auto-Generate Show"] {
+        assert!(all.iter().any(|(s, _)| s == needle), "Missing '{needle}' in Auto-Show Studio");
+    }
+
+    // Toggle Auto Haze checkbox
+    assert!(!d.ai_cfg.auto_haze);
+    let haze_pos = all.iter().find(|(s, _)| s == "Auto Haze").unwrap().1.center();
+    t += 0.1;
+    let out = press_at(&mut d, &c, WIDE, &mut t, haze_pos);
+    assert!(d.ai_cfg.auto_haze, "Auto Haze checkbox did not toggle on");
+
+    // Save to Setlist
+    let save_pos = texts(&out).into_iter().find(|(s, _)| s == "Save to Setlist").unwrap().1.center();
+    let out = press_at(&mut d, &c, WIDE, &mut t, save_pos);
+    assert_eq!(d.auto_setlist.tracks.len(), 1);
+
+    // Click ✨ Auto-Generate Show
+    let gen_pos = texts(&out).into_iter().find(|(s, _)| s == "✨ Auto-Generate Show").unwrap().1.center();
+    let _out = press_at(&mut d, &c, WIDE, &mut t, gen_pos);
+    assert!(
+        d.alternate.as_ref().is_some_and(|b|b.path.is_file() && b.show.cues.iter().any(|cue| cue.name.starts_with(crate::auto_director::AUTO_CUE_PREFIX))),
+        "✨ Auto-Generate Show did not generate [AI] cues: {}",d.msg
+    );
+    assert_eq!(d.show.cues,before);
+    assert!(!d.path.as_ref().unwrap().exists());
+}
+
+#[test]
+fn auto_show_overhaul_controls_palette_fan_width_prism_and_music_map_drops() {
+    use crate::auto_director::{FanWidth, PrismMode};
+    no_violet_chrome_remains();
+    for size in [Vec2::new(1440., 900.), Vec2::new(640., 460.)] {
+        let (mut d, c) = desk();
+        let dir = Scratch::new("overhaul-ui");
+        d.path = Some(dir.0.join("original.lumora"));
+        d.show.cues.clear();
+        d.add_or_select_media_slot(synthetic_wave5_track());
+        d.generate_first_show().unwrap();
+        d.go_to(Screen::Cues);
+        assert!(!d.ai_config_dirty());
+
+        // Cues Auto-Show Studio renders Palette, Fan width, Prism, Blinder, Floor & Halo
+        let mut t = 0.1;
+        frame(&mut d, &c, size, t, vec![]);
+        t += 0.1;
+        let out = frame(&mut d, &c, size, t, vec![]);
+        let all = texts(&out);
+        assert!(all.iter().any(|(s, _)| s == "Open Music Map + 3D"));
+        if size.y >= 600. {
+            assert!(all.iter().any(|(s, _)| s.starts_with("Palette ·")));
+        }
+
+        // Modifying a setting flags dirty and surfaces the warning badge
+        d.ai_cfg.fan_width = FanWidth::Wide;
+        d.ai_cfg.prism_mode = PrismMode::Off;
+        assert!(d.ai_config_dirty());
+        if size.y >= 600. {
+            t += 0.1;
+            let out = frame(&mut d, &c, size, t, vec![]);
+            assert!(texts(&out).iter().any(|(s, _)| s == "Settings changed · Create B to apply"));
+        }
+
+        // Switch to Music Map + 3D and verify Quick Director Bar + Drop jump buttons
+        d.tc.map_zoom = 1;
+        d.tc.monitor = true;
+        t += 0.1;
+        let out = frame(&mut d, &c, size, t, vec![]);
+        let map_texts = texts(&out);
+        assert!(map_texts.iter().any(|(s, _)| s.starts_with("Palette ·")));
+        assert!(map_texts.iter().any(|(s, _)| s.starts_with("Fan width ·")));
+        assert!(map_texts.iter().any(|(s, _)| s.starts_with("Prism ·")));
+        assert!(map_texts.iter().any(|(s, _)| s == "New variation"));
+        assert!(map_texts.iter().any(|(s, _)| s == "Drop ⏭" || s == "D ⏭"));
+        if size == Vec2::new(1440., 900.) {
+            let before_cues = d.show.cues.clone();
+            let base_seed = d.ai_cfg.seed;
+            let var_pos = map_texts
+                .iter()
+                .find(|(s, _)| s == "New variation")
+                .unwrap()
+                .1
+                .center();
+            press_at(&mut d, &c, size, &mut t, var_pos);
+            let alt = d.alternate.as_ref().expect("New variation builds Version B");
+            assert_eq!(d.show.cues, before_cues);
+            let b_desk = Desk::open_document(&alt.path).unwrap();
+            assert!(b_desk.ai_cfg.seed > base_seed);
+        }
+    }
+
+    // Show -> AI / Audio quick jump to Auto-Show Studio + Music Map 3D
+    let (mut d, c) = desk();
+    d.show.cues.clear();
+    d.add_or_select_media_slot(synthetic_wave5_track());
+    d.go_to(Screen::Perform);
+    d.show_dock_tab = 3;
+    let mut t = 0.1;
+    frame(&mut d, &c, WIDE, t, vec![]);
+    t += 0.1;
+    let out = frame(&mut d, &c, WIDE, t, vec![]);
+    let jump = texts(&out)
+        .into_iter()
+        .find(|(s, _)| s.starts_with("Open Auto-Show Studio"))
+        .expect("missing Open Auto-Show Studio button")
+        .1
+        .center();
+    press_at(&mut d, &c, WIDE, &mut t, jump);
+    assert_eq!(d.screen, Screen::Cues);
+    assert!(d.tc.map_zoom == 1 && d.tc.monitor);
 }

@@ -56,6 +56,13 @@ impl Default for Camera {
     }
 }
 impl Camera {
+    pub fn audience(stage: &Stage) -> Self {
+        let mut camera = Self::default();
+        let distance = (stage.width * 0.97).max(stage.rig * 2.15).max(stage.depth * 0.8 + 4.);
+        camera.target = v(0., stage.height + stage.rig * 0.38, 0.);
+        camera.eye_at(v(0., stage.height + stage.rig * 0.24, distance));
+        camera
+    }
     pub fn eye(&self) -> V {
         let (s, c) = self.yaw.sin_cos();
         let (p, q) = self.pitch.sin_cos();
@@ -251,15 +258,25 @@ fn fill_led_visual(buf: &mut Artwork, time: f32, accent: [u8; 3]) {
     }
 }
 
-fn fill_led_visual_bytes(rgb: &mut Vec<u8>, time: f32, accent: [u8; 3]) -> (usize, usize) {
+pub fn fill_led_visual_bytes_with_spectrum(
+    rgb: &mut Vec<u8>,
+    time: f32,
+    accent: [u8; 3],
+    spectrum: Option<&[f32; 16]>,
+) -> (usize, usize) {
     let (width, height) = (128usize, 72usize);
     rgb.clear();
     rgb.reserve(width * height * 3);
     let mut bars = [0.0f32; 128];
     let mut hues = [0.0f32; 128];
     for x in 0..width {
-        let band = (x / 8) as f32;
-        bars[x] = 0.44 + 0.24 * (time * 1.7 + band * 0.76).sin() + 0.13 * (time - band * 0.48).cos();
+        let band_idx = (x / 8).min(15);
+        bars[x] = if let Some(spec) = spectrum {
+            (0.08 + spec[band_idx].clamp(0.0, 1.0) * 0.88).clamp(0.05, 0.98)
+        } else {
+            let band = band_idx as f32;
+            0.44 + 0.24 * (time * 1.7 + band * 0.76).sin() + 0.13 * (time - band * 0.48).cos()
+        };
         hues[x] = 0.07 + time * 0.045 + (x as f32 / width as f32) * 0.26;
     }
     for y in 0..height {
@@ -277,6 +294,10 @@ fn fill_led_visual_bytes(rgb: &mut Vec<u8>, time: f32, accent: [u8; 3]) -> (usiz
         }
     }
     (width, height)
+}
+
+fn fill_led_visual_bytes(rgb: &mut Vec<u8>, time: f32, accent: [u8; 3]) -> (usize, usize) {
+    fill_led_visual_bytes_with_spectrum(rgb, time, accent, None)
 }
 
 fn led_visual(time: f32, accent: [u8; 3]) -> Artwork {
@@ -529,8 +550,11 @@ pub fn pixel_map_cells_from_rgb(
     let s = screen.size;
     for f in &show.fixtures {
         let Some(pf) = show.profiles.get(f.profile) else { continue };
+        if show.is_pyro(f) || pf.is_effect() || pf.unverified {
+            continue;
+        }
         if screen.surface.content == Content::Syphon
-            && (!matches!(pf.kind.as_str(), "Pixel bar" | "LED bar") || show.is_pyro(f)) {
+            && !matches!(pf.kind.as_str(), "Pixel bar" | "LED bar") {
             continue;
         }
         let specs = pf.cells();
@@ -559,6 +583,80 @@ pub fn pixel_map_cells_from_rgb(
             cells[idx].rgb = rgb;
         }
     }
+}
+
+#[allow(dead_code)]
+pub fn sample_active_led_visual(
+    show: &Show,
+    time: f32,
+    playhead: Option<f32>,
+    spectrum: Option<&[f32; 16]>,
+    media: &mut MediaCache,
+    analyzer: &mut crate::visual_sync::VisualAnalyzer,
+    mut out_cells: Option<&mut CellLooks>,
+) -> crate::visual_sync::VisualFrameFeatures {
+    let Some(screen) = show.stage.objects.iter().filter(|o| {
+        matches!(o.kind.as_str(), "LED wall" | "LED floor")
+            && matches!(
+                o.surface.content,
+                Content::Animated | Content::Video | Content::Image | Content::Syphon
+            )
+            && (o.surface.content == Content::Syphon || o.surface.brightness > 0.)
+    }).min_by_key(|o| (o.surface.content != Content::Syphon, o.surface.brightness <= 0.)) else {
+        return crate::visual_sync::VisualFrameFeatures::default();
+    };
+
+    let sample_time = if screen.surface.video_sync_playhead {
+        playhead.unwrap_or(time).max(0.0)
+    } else {
+        time
+    };
+
+    if matches!(screen.surface.content, Content::Video | Content::Syphon) {
+        if let Some(slot) = media.sample(&screen.surface, sample_time) {
+            let feat = analyzer.analyze_rgb(&slot.mirror_128x72, 128, 72, 1.0 / 30.0);
+            if let Some(cells) = out_cells.as_deref_mut() {
+                pixel_map_cells_from_rgb(show, screen, &slot.mirror_128x72, cells);
+            }
+            return feat;
+        }
+        if screen.surface.content == Content::Syphon {
+            static BLACK: [u8; 128 * 72 * 3] = [0; 128 * 72 * 3];
+            if let Some(cells) = out_cells.as_deref_mut() {
+                pixel_map_cells_from_rgb(show, screen, &BLACK, cells);
+            }
+            return crate::visual_sync::VisualFrameFeatures::default();
+        }
+    }
+
+    if screen.surface.content == Content::Image {
+        if let Some(art) = &screen.surface.artwork {
+            if art.width > 0 && art.height > 0 && !art.rgb.is_empty() {
+                let mut bytes = Vec::with_capacity(128 * 72 * 3);
+                for y in 0..72 {
+                    let sy = (y * art.height) / 72;
+                    for x in 0..128 {
+                        let sx = (x * art.width) / 128;
+                        let px = art.rgb[sy * art.width + sx];
+                        bytes.extend_from_slice(&px);
+                    }
+                }
+                let feat = analyzer.analyze_rgb(&bytes, 128, 72, 1.0 / 30.0);
+                if let Some(cells) = out_cells.as_deref_mut() {
+                    pixel_map_cells_from_rgb(show, screen, &bytes, cells);
+                }
+                return feat;
+            }
+        }
+    }
+
+    let mut bytes = Vec::with_capacity(128 * 72 * 3);
+    fill_led_visual_bytes_with_spectrum(&mut bytes, sample_time, screen.color, spectrum);
+    let feat = analyzer.analyze_rgb(&bytes, 128, 72, 1.0 / 30.0);
+    if let Some(cells) = out_cells {
+        pixel_map_cells_from_rgb(show, screen, &bytes, cells);
+    }
+    feat
 }
 
 pub fn sample_video_pixel_map(show: &Show, time: f32, media: &mut MediaCache, out: &mut CellLooks) {
@@ -6210,6 +6308,7 @@ mod multi_cell_render_tests {
     #[test]
     fn animated_led_wall_builds_static_solid_once_and_emits_zero_dynamic_solids() {
         let mut show = Show::demo();
+        show.stage.objects.retain(|o| !matches!(o.kind.as_str(), "LED wall" | "LED floor"));
         let led_idx = OBJECTS.iter().position(|(k, _)| *k == "LED wall").unwrap();
         let led_id = show.add_object(led_idx).unwrap();
         show.stage.objects.iter_mut().find(|o| o.id == led_id).unwrap().surface.content = Content::Animated;
@@ -6222,5 +6321,99 @@ mod multi_cell_render_tests {
         assert_eq!(f1.arts.len(), f2.arts.len());
         assert!(!f1.arts.is_empty());
         assert_ne!(f1.arts[0].rgb, f2.arts[0].rgb, "animated LED art must update with time");
+    }
+
+    #[test]
+    fn video_and_animated_led_drive_pixel_map_and_exclude_pyro() {
+        let mut show = Show::demo();
+        show.stage.objects.retain(|o| !matches!(o.kind.as_str(), "LED wall" | "LED floor"));
+        let led_idx = OBJECTS.iter().position(|(k, _)| *k == "LED wall").unwrap();
+        let led_id = show.add_object(led_idx).unwrap();
+        {
+            let led = show.stage.objects.iter_mut().find(|o| o.id == led_id).unwrap();
+            led.surface.content = Content::Animated;
+            led.surface.brightness = 1.0;
+            led.color = [255, 60, 20];
+        }
+
+        let make_cells = |n: usize| -> Vec<GeometryCell> {
+            (0..n)
+                .map(|i| GeometryCell {
+                    name: format!("Cell {}", i + 1),
+                    order: i as u16,
+                    local_pos: v(i as f32 * 0.25, 0.0, 0.0),
+                    local_dir: v(0.0, -1.0, 0.0),
+                    radius: 0.03,
+                    mount: CellMount::Static,
+                    dmx_break: 1,
+                    channel_offsets: CellChannels::default(),
+                })
+                .collect()
+        };
+
+        // Add a multi-cell LED bar profile & fixture
+        let mut bar_pf = Profile::new("Test LED Bar", "LED bar", "red green blue");
+        bar_pf.cells = make_cells(4);
+        let bar_idx = show.profiles.len();
+        show.profiles.push(bar_pf);
+        let bar_fid = show.id();
+        show.fixtures.push(make_fixture(bar_fid, "PixelBar", bar_idx, 1, v(0., 2., 0.), Program::default()));
+
+        // Add a pyro fixture with cells (must NEVER be driven by pixel mapping)
+        let mut pyro_pf = Profile::new("Test Flame", "Pyro", "arm");
+        pyro_pf.cells = make_cells(2);
+        let pyro_idx = show.profiles.len();
+        show.profiles.push(pyro_pf);
+        let pyro_fid = show.id();
+        show.fixtures.push(make_fixture(pyro_fid, "PyroJet", pyro_idx, 20, v(0., 2., 0.), Program::default()));
+
+        // Also add an unverified fixture with cells (must NEVER be driven by pixel mapping)
+        let mut unv_pf = Profile::new("Unverified Bar", "LED bar", "red green blue");
+        unv_pf.cells = make_cells(2);
+        unv_pf.unverified = true;
+        let unv_idx = show.profiles.len();
+        show.profiles.push(unv_pf);
+        let unv_fid = show.id();
+        show.fixtures.push(make_fixture(unv_fid, "UnverifiedBar", unv_idx, 30, v(0., 2., 0.), Program::default()));
+
+        let mut media = MediaCache::default();
+        let mut analyzer = crate::visual_sync::VisualAnalyzer::new();
+        let mut cells = CellLooks::new();
+        let spec = [0.95f32; 16];
+        let feat = sample_active_led_visual(&show, 0.5, None, Some(&spec), &mut media, &mut analyzer, Some(&mut cells));
+
+        assert!(feat.active);
+        assert!(cells.contains_key(&bar_fid), "LED bar must be pixel mapped");
+        assert!(!cells.contains_key(&pyro_fid), "Pyro fixture must NEVER be pixel mapped");
+        assert!(!cells.contains_key(&unv_fid), "Unverified fixture must NEVER be pixel mapped");
+    }
+
+    #[test]
+    fn playhead_locked_video_samples_at_playhead_time() {
+        let mut show = Show::demo();
+        show.stage.objects.retain(|o| !matches!(o.kind.as_str(), "LED wall" | "LED floor"));
+        let led_idx = OBJECTS.iter().position(|(k, _)| *k == "LED wall").unwrap();
+        let led_id = show.add_object(led_idx).unwrap();
+        {
+            let led = show.stage.objects.iter_mut().find(|o| o.id == led_id).unwrap();
+            led.surface.content = Content::Animated;
+            led.surface.brightness = 1.0;
+            led.surface.video_sync_playhead = true;
+        }
+
+        let mut media = MediaCache::default();
+        let mut a1 = crate::visual_sync::VisualAnalyzer::new();
+        let mut a2 = crate::visual_sync::VisualAnalyzer::new();
+
+        // Different wall-clock `time` (0.1 vs 99.0), same `playhead` (1.25) -> identical features
+        let f_a = sample_active_led_visual(&show, 0.1, Some(1.25), None, &mut media, &mut a1, None);
+        let f_b = sample_active_led_visual(&show, 99.0, Some(1.25), None, &mut media, &mut a2, None);
+        assert_eq!(f_a.zones_4x3, f_b.zones_4x3);
+        assert_eq!(f_a.primary_rgb, f_b.primary_rgb);
+
+        // Different `playhead` -> different animated output
+        let mut a3 = crate::visual_sync::VisualAnalyzer::new();
+        let f_c = sample_active_led_visual(&show, 0.1, Some(2.75), None, &mut media, &mut a3, None);
+        assert_ne!(f_a.zones_4x3, f_c.zones_4x3);
     }
 }

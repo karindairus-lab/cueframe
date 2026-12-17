@@ -100,6 +100,23 @@ impl Default for Calibration {
     }
 }
 impl Calibration {
+    pub(crate) fn axis_speed(&self,pt_speed:u8,max:f32,range:f32)->f32{
+        let mut u = pt_speed as f32 / 255.;
+        if self.reversed_speed {
+            u = 1. - u;
+        }
+        
+            if self.speed_ranges.is_empty(){return max*(1.-u*(1.-self.speed_floor))}
+            let Some(r)=self.speed_ranges.iter().find(|r|(r.from..=r.to).contains(&pt_speed)) else{return max};
+            let x=f32::from(pt_speed-r.from)/f32::from((r.to-r.from).max(1));
+            let v=r.values[0]+x*(r.values[1]-r.values[0]);
+            match r.mode{
+                SpeedMode::Tracking=>max,
+                SpeedMode::DegreesPerSecond=>max.min(v),
+                SpeedMode::FullTravelSeconds=>max.min(range/v),
+            }
+    }
+
     pub fn is_default(&self) -> bool {
         self == &Self::default()
     }
@@ -1144,21 +1161,6 @@ impl FixturePhysics {
                 }
             }
         }
-        let mut u = p.pt_speed as f32 / 255.;
-        if c.reversed_speed {
-            u = 1. - u;
-        }
-        let speed=|max:f32,range:f32|{
-            if c.speed_ranges.is_empty(){return max*(1.-u*(1.-c.speed_floor))}
-            let Some(r)=c.speed_ranges.iter().find(|r|(r.from..=r.to).contains(&p.pt_speed)) else{return max};
-            let x=f32::from(p.pt_speed-r.from)/f32::from((r.to-r.from).max(1));
-            let v=r.values[0]+x*(r.values[1]-r.values[0]);
-            match r.mode{
-                SpeedMode::Tracking=>max,
-                SpeedMode::DegreesPerSecond=>max.min(v),
-                SpeedMode::FullTravelSeconds=>max.min(range/v),
-            }
-        };
         let pan = limits(lut.pan_bounds, f.pan_limit, f.pan_offset, f.invert_pan);
         let tilt = limits(lut.tilt_bounds, f.tilt_limit, f.tilt_offset, f.invert_tilt);
         let (a, b) = if f.swap_pan_tilt {
@@ -1169,7 +1171,7 @@ impl FixturePhysics {
         busy |= a.step(
             if f.swap_pan_tilt { p.tilt } else { p.pan },
             pan,
-            speed(lut.eff_pan_speed,pf.pan),
+            c.axis_speed(p.pt_speed,lut.eff_pan_speed,pf.pan),
             c.pan_ramp_s,
             c,
             settle,
@@ -1178,7 +1180,7 @@ impl FixturePhysics {
         busy |= b.step(
             if f.swap_pan_tilt { p.pan } else { p.tilt },
             tilt,
-            speed(lut.eff_tilt_speed,pf.tilt),
+            c.axis_speed(p.pt_speed,lut.eff_tilt_speed,pf.tilt),
             c.tilt_ramp_s,
             c,
             settle,
@@ -1237,21 +1239,11 @@ impl FixturePhysics {
         };
         let insert = transit(&mut self.prism, if prism { 1. } else { 0. }, wheel);
         p.prism_mix = Some(insert);
-        if pf.wheel.len() > 1 {
+        if pf.wheel_only() {
             let i = if self.last_wheel.0 == lut.wheel_hash && self.last_wheel.1 == p.rgb && self.last_wheel.2 < pf.wheel.len() {
                 self.last_wheel.2
             } else {
-                let found = pf
-                    .wheel
-                    .iter()
-                    .enumerate()
-                    .min_by_key(|(_, (_, col))| {
-                        col[0].abs_diff(p.rgb[0]) as u16
-                            + col[1].abs_diff(p.rgb[1]) as u16
-                            + col[2].abs_diff(p.rgb[2]) as u16
-                    })
-                    .unwrap()
-                    .0;
+                let found=pf.nearest_wheel(p.rgb);
                 self.last_wheel = (lut.wheel_hash, p.rgb, found);
                 found
             };
@@ -1261,8 +1253,9 @@ impl FixturePhysics {
                 p.rgb = pf.wheel[k].1;
                 p.color_secondary = Some(pf.wheel[(k + 1).min(pf.wheel.len() - 1)].1);
                 p.color_split = q.fract();
-            }
-        }
+                busy=true;
+            } else {p.rgb=pf.wheel[i].1;}
+        }else{self.color=None;}
         let gobo_shake = lut.has_gobo && lut.gobo_shake_lut[p.gobo as usize];
         let o_prism = lut.has_prism && if let Some(mix) = p.prism_mix { mix > 0. } else { lut.prism_on_lut[p.prism as usize] };
         let prism_angle = p.prism_angle.filter(|v| v.is_finite()).map(|v| v.rem_euclid(360.).to_radians());
@@ -1373,8 +1366,8 @@ impl FixturePhysics {
         } else {
             p.dim = d;
         }
-        if (f.blackout_gobo_jump && gobo_moving)
-            || (f.blackout_color_jump && self.color.is_some_and(|q|q.fract()!=0.)) {p.dim=0.;}
+        // The desk already applies the configured multi-slot color mask to both DMX and 3D.
+        if f.blackout_gobo_jump && gobo_moving {p.dim=0.;}
         if p.signal_lost{p.dim=0.;}
         self.flux=p.dim;
         self.shutter_start=self.shutter.clone();

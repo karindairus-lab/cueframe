@@ -4,8 +4,7 @@
 //! are strictly excluded from all generated scenes, live overrides, and timeline cues.
 
 use crate::{
-    model::{aim_program, hsv, Cue, CueAction, Fixture, Looks, MergeMode, Scene, Show},
-    music::Track,
+    model::{aim_program, hsv, Fixture, Looks, MergeMode, Scene, Show},
     playback::{Chase, Step},
     position_presets::PositionPreset,
 };
@@ -52,6 +51,14 @@ impl AiStyle {
     }
 }
 
+fn default_led_color_weight() -> f32 {
+    0.45
+}
+
+fn default_true() -> bool {
+    true
+}
+
 /// Configuration for the AI Show generator and AI Timeline programmer.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -74,6 +81,52 @@ pub struct AiShowConfig {
     pub groups: BTreeSet<u32>,
     /// Deterministic PRNG seed incremented on every generation for fresh variations.
     pub seed: u64,
+    /// Natural-language Vibe Brief (EN / VI).
+    #[serde(default)]
+    pub brief: String,
+    #[serde(default)]
+    pub motion_genre: crate::auto_director::MotionGenre,
+    #[serde(default)]
+    pub parallel_beams: bool,
+    #[serde(default)]
+    pub beam_combo: crate::auto_director::BeamCombo,
+    #[serde(default)]
+    pub hit_rate: crate::auto_director::HitRate,
+    #[serde(default = "crate::model::default_prism_rays")]
+    pub prism_rays: u8,
+    /// Direct palette family override (`Auto` defers to Vibe Brief / musical motifs).
+    #[serde(default)]
+    pub palette_override: crate::auto_director::PaletteFamily,
+    /// Outward fan reach (`Compact`, `Wide`, `Arena`).
+    #[serde(default)]
+    pub fan_width: crate::auto_director::FanWidth,
+    /// Prism usage strategy (`Off`, `Accent`, `Always`).
+    #[serde(default)]
+    pub prism_mode: crate::auto_director::PrismMode,
+    /// Activate symmetric Catwalk/B-Stage floor uplights and Halo Ring on peaks.
+    #[serde(default = "default_true")]
+    pub use_floor_halo: bool,
+    /// Opt-in gobo textures in Auto Mix / Prism modes (default false: clean beams).
+    #[serde(default)]
+    pub allow_gobo: bool,
+    /// LED screen / video visual sync mode.
+    #[serde(default)]
+    pub led_sync_mode: crate::visual_sync::LedSyncMode,
+    /// Blend weight of LED screen colors into fixture palettes (`0.0..=1.0`).
+    #[serde(default = "default_led_color_weight")]
+    pub led_color_weight: f32,
+    /// Insert a brief micro-blackout before major drops.
+    #[serde(default = "default_true")]
+    pub blackout_before_drop: bool,
+    /// Allow strobe hits on drops and peaks.
+    #[serde(default = "default_true")]
+    pub allow_strobe: bool,
+    /// Allow blinder swells on drops and choruses.
+    #[serde(default = "default_true")]
+    pub allow_blinder: bool,
+    /// Allow bounded automatic hazer/fog bursts (strictly non-pyro).
+    #[serde(default)]
+    pub auto_haze: bool,
 }
 
 impl Default for AiShowConfig {
@@ -88,6 +141,23 @@ impl Default for AiShowConfig {
             gobo_prism_ratio: 0.45,
             groups: BTreeSet::new(),
             seed: 1,
+            brief: String::new(),
+            motion_genre: Default::default(),
+            parallel_beams: false,
+            beam_combo: Default::default(),
+            hit_rate: Default::default(),
+            prism_rays: crate::model::default_prism_rays(),
+            palette_override: Default::default(),
+            fan_width: Default::default(),
+            prism_mode: Default::default(),
+            use_floor_halo: true,
+            allow_gobo: false,
+            led_sync_mode: crate::visual_sync::LedSyncMode::Off,
+            led_color_weight: 0.45,
+            blackout_before_drop: true,
+            allow_strobe: true,
+            allow_blinder: true,
+            auto_haze: false,
         }
     }
 }
@@ -152,6 +222,30 @@ fn pick_style_weighted(weights: [u8; 4], rng: &mut XorShift64) -> AiStyle {
     AiStyle::Pulse
 }
 
+fn pick_diverse_poses(
+    pool: &[PositionPreset],
+    count: usize,
+    rng: &mut XorShift64,
+) -> Vec<PositionPreset> {
+    if pool.is_empty() || count == 0 {
+        return Vec::new();
+    }
+    let mut cand = pool.to_vec();
+    for i in (1..cand.len()).rev() {
+        let j = rng.usize(i + 1);
+        cand.swap(i, j);
+    }
+    let mut out = Vec::with_capacity(count);
+    for idx in 0..count {
+        let mut pick = cand[idx % cand.len()];
+        if out.last().copied() == Some(pick) && cand.len() > 1 {
+            pick = cand[(idx + 1) % cand.len()];
+        }
+        out.push(pick);
+    }
+    out
+}
+
 fn is_safe_light(show: &Show, f: &Fixture) -> bool {
     if show.is_pyro(f) {
         return false;
@@ -159,7 +253,7 @@ fn is_safe_light(show: &Show, f: &Fixture) -> bool {
     !show
         .profiles
         .get(f.profile)
-        .is_some_and(|p| p.is_effect())
+        .is_some_and(|p| p.is_effect() || p.unverified)
 }
 
 fn is_moving_head(show: &Show, f: &Fixture) -> bool {
@@ -271,8 +365,10 @@ fn mover_span(show: &Show, mover_indices: &[usize]) -> (f32, f32) {
     ((lo + hi) * 0.5, (hi - lo).max(2.0))
 }
 
+#[allow(clippy::too_many_arguments)]
 fn aim_preset(
     show: &Show,
+    topo: &crate::rig_topology::RigTopology,
     f: &Fixture,
     preset: PositionPreset,
     slot: usize,
@@ -282,11 +378,27 @@ fn aim_preset(
     spread: f32,
     front_bias: f32,
 ) -> (f32, f32) {
+    if let Some(&node_idx) = topo.by_fixture_id.get(&f.id) {
+        return topo.aim_node(show, node_idx, preset, spread, front_bias);
+    }
     let mut target = preset.target_for(f, slot, count, cx, span_x, &show.stage, spread);
     // Shift aim along Z according to front_bias (+Z is toward the audience).
     let z_shift = (front_bias.clamp(0.0, 1.0) - 0.5) * show.stage.depth * 0.65;
-    target.z += z_shift;
+    if preset!=PositionPreset::Curtain {target.z += z_shift;}
     show.profiles.get(f.profile).map_or((f.home.pan,f.home.tilt),|pf|aim_program(f,pf,f.home,target,pf.physics.longest_pan))
+}
+
+/// Returns the dedicated `"Auto-Show"` scene page index (creating it if needed, within the 20-page limit)
+/// so auto-generated scenes never flood page 0 (`"Main"`).
+pub fn ensure_auto_page(show: &mut Show) -> usize {
+    if let Some(i) = show.pages.iter().position(|p| p == "Auto-Show") {
+        return i;
+    }
+    if show.pages.len() < 20 {
+        show.pages.push("Auto-Show".to_string());
+        return show.pages.len() - 1;
+    }
+    show.pages.len().saturating_sub(1)
 }
 
 /// Generates a multi-step Chase `Scene` in `show.scenes` for the requested (or weighted-random)
@@ -320,20 +432,22 @@ pub fn generate_ai_show(
     let spread = 0.55 + rng.range_f32(size_lo, size_hi) * 1.35;
     let base_beats = cfg.speed_beats.clamp(0.5, 16.0);
 
+    let topo = crate::rig_topology::RigTopology::analyze(show, 0, &cfg.groups);
     let (steps, chase_beats, crossfade, scene_color, scene_fade) = match chosen {
-        AiStyle::Pulse => build_pulse(show, &indices, &movers, cx, span_x, spread, base_beats, cfg, &mut rng),
-        AiStyle::Mae => build_mae(show, &indices, &movers, cx, span_x, spread, base_beats, cfg, &mut rng),
-        AiStyle::Uck => build_uck(show, &indices, &movers, cx, span_x, spread, base_beats, cfg, &mut rng),
-        AiStyle::FxMix => build_fx_mix(show, &indices, &movers, cx, span_x, spread, base_beats, cfg, &mut rng),
+        AiStyle::Pulse => build_pulse(show, &topo, &indices, &movers, cx, span_x, spread, base_beats, cfg, &mut rng),
+        AiStyle::Mae => build_mae(show, &topo, &indices, &movers, cx, span_x, spread, base_beats, cfg, &mut rng),
+        AiStyle::Uck => build_uck(show, &topo, &indices, &movers, cx, span_x, spread, base_beats, cfg, &mut rng),
+        AiStyle::FxMix => build_fx_mix(show, &topo, &indices, &movers, cx, span_x, spread, base_beats, cfg, &mut rng),
     };
 
+    let auto_page = ensure_auto_page(show);
     let base_looks = steps.first().map(|s| s.looks.clone()).unwrap_or_default();
     let id = show.id();
     let scene = Scene {
         id,
         name: format!("AI {} #{}", chosen.label(), cfg.seed),
         color: scene_color,
-        page: 0,
+        page: auto_page,
         flash: false,
         fade: scene_fade,
         looks: base_looks,
@@ -358,6 +472,7 @@ pub fn generate_ai_show(
 #[allow(clippy::too_many_arguments)]
 fn build_pulse(
     show: &Show,
+    topo: &crate::rig_topology::RigTopology,
     indices: &[usize],
     movers: &[usize],
     cx: f32,
@@ -367,20 +482,37 @@ fn build_pulse(
     cfg: &AiShowConfig,
     rng: &mut XorShift64,
 ) -> (Vec<Step>, f32, f32, [u8; 3], f32) {
-    let wash_palettes: [([u8; 3], [u8; 3]); 3] = [
+    let wash_palettes: [([u8; 3], [u8; 3]); 6] = [
         ([18, 48, 225], [58, 24, 210]),   // Deep blue + indigo
-        ([14, 72, 235], [46, 20, 195]),   // Cobalt + royal indigo
-        ([24, 38, 205], [78, 32, 230]),   // Midnight blue + deep violet-indigo
+        ([0, 188, 240], [18, 72, 235]),   // Cyan + cobalt
+        ([220, 32, 96], [255, 118, 36]),  // Crimson + amber
+        ([18, 195, 138], [28, 108, 230]), // Emerald + blue
+        ([235, 42, 165], [48, 210, 235]), // Magenta + cyan
+        ([255, 145, 28], [185, 36, 48]),  // Gold + ruby
     ];
     let (wash_a, wash_b) = wash_palettes[rng.usize(wash_palettes.len())];
-    let poses = [
+    const POSE_POOL: [PositionPreset; 10] = [
         PositionPreset::FanOut,
         PositionPreset::Cross,
         PositionPreset::SplitLR,
         PositionPreset::Center,
         PositionPreset::HighLow,
         PositionPreset::FanIn,
+        PositionPreset::VShape,
+        PositionPreset::AFrame,
+        PositionPreset::CrissCross,
+        PositionPreset::Sky,
     ];
+    let poses = pick_diverse_poses(&POSE_POOL, 6, rng);
+    const ACCENTS: [[u8; 3]; 5] = [
+        [255, 255, 255],
+        [205, 228, 255],
+        [255, 232, 195],
+        [185, 245, 255],
+        [255, 215, 225],
+    ];
+    let alt_accent = ACCENTS[rng.usize(ACCENTS.len())];
+    let mask_rot = rng.usize(6);
     let gobo_seed = rng.usize(8);
     let use_gobo = rng.chance(cfg.gobo_prism_ratio);
     let mover_count = movers.len().max(1);
@@ -400,6 +532,7 @@ fn build_pulse(
             if let Some(m_slot) = movers.iter().position(|&mi| mi == fi) {
                 let (pan, tilt) = aim_preset(
                     show,
+                    topo,
                     f,
                     preset,
                     m_slot,
@@ -412,14 +545,14 @@ fn build_pulse(
                 p.pan = pan;
                 p.tilt = tilt;
 
-                // Alternating pairs on steps 0..2, edges-to-center on steps 2..4, punchy all on 4..6.
+                // Alternating pairs, edges-to-center, and punchy sweeps rotated per seed.
                 let pair_idx = m_slot / 2;
                 let center_norm = if mover_count <= 1 {
                     0.0
                 } else {
                     ((m_slot as f32 / (mover_count - 1) as f32) * 2.0 - 1.0).abs()
                 };
-                let lit = match step_idx {
+                let lit = match (step_idx + mask_rot) % 6 {
                     0 => pair_idx % 2 == 0,
                     1 => pair_idx % 2 == 1,
                     2 => center_norm >= 0.45,
@@ -433,7 +566,7 @@ fn build_pulse(
                     p.rgb = [255, 255, 255];
                     p.white = 255;
                 } else {
-                    p.rgb = [205, 228, 255];
+                    p.rgb = alt_accent;
                     p.white = 160;
                 }
                 p.dim = if lit { 1.0 } else { 0.16 };
@@ -472,6 +605,7 @@ fn build_pulse(
 #[allow(clippy::too_many_arguments)]
 fn build_mae(
     show: &Show,
+    topo: &crate::rig_topology::RigTopology,
     indices: &[usize],
     movers: &[usize],
     cx: f32,
@@ -482,19 +616,38 @@ fn build_mae(
     rng: &mut XorShift64,
 ) -> (Vec<Step>, f32, f32, [u8; 3], f32) {
     // Contrasting upper / lower concert palettes.
-    const PALETTES: [([u8; 3], [u8; 3]); 4] = [
+    const PALETTES: [([u8; 3], [u8; 3]); 8] = [
         ([40, 225, 240], [255, 155, 42]),  // Cyan / Amber-gold
         ([172, 68, 255], [255, 96, 72]),   // Electric violet / Warm coral
         ([24, 215, 178], [238, 52, 168]),  // Teal / Magenta
         ([105, 185, 255], [255, 128, 48]), // Ice blue / Sunset orange
+        ([255, 200, 72], [32, 86, 245]),   // Champagne gold / Royal blue
+        ([255, 48, 88], [0, 229, 255]),    // Crimson / Electric cyan
+        ([140, 255, 110], [88, 64, 255]),  // Lime / Deep indigo
+        ([255, 150, 210], [36, 175, 255]), // Rose pink / Sky blue
     ];
     let (upper_col, lower_col) = PALETTES[rng.usize(PALETTES.len())];
-    let poses = [
+    const POSE_POOL: [PositionPreset; 10] = [
         PositionPreset::Cross,
         PositionPreset::VShape,
         PositionPreset::FanOut,
         PositionPreset::AFrame,
+        PositionPreset::FanIn,
+        PositionPreset::SplitLR,
+        PositionPreset::Curtain,
+        PositionPreset::HighLow,
+        PositionPreset::Crowd,
+        PositionPreset::Sky,
     ];
+    let n_steps = 4 + rng.usize(3);
+    let poses = pick_diverse_poses(&POSE_POOL, n_steps, rng);
+    const FX_CHOICES: [usize; 6] = [3, 1, 5, 2, 16, 18];
+    let fx_shift = rng.usize(FX_CHOICES.len());
+    let spread_mode = match rng.usize(3) {
+        0 => crate::model::SpreadMode::CenterOut,
+        1 => crate::model::SpreadMode::EdgesIn,
+        _ => crate::model::SpreadMode::OddEven,
+    };
     let sweep_size = rng.range_f32(cfg.size_min, cfg.size_max).clamp(0.10, 0.75) * 0.65;
     let gobo_seed = rng.usize(8);
     let mover_count = movers.len().max(1);
@@ -502,7 +655,7 @@ fn build_mae(
     let mut steps = Vec::with_capacity(poses.len());
     for (step_idx, &preset) in poses.iter().enumerate() {
         let mut looks = Looks::new();
-        // Prism engaged on half the steps (steps 1 and 3).
+        // Prism engaged on alternating steps.
         let prism_step = step_idx % 2 == 1;
         let use_gobo = rng.chance(cfg.gobo_prism_ratio);
 
@@ -511,8 +664,8 @@ fn build_mae(
             let mut p = f.home;
             let upper = !PositionPreset::is_floor_mounted(f, &show.stage);
             let mut col = if upper { upper_col } else { lower_col };
-            // Swap upper/lower accent gently on step 2 for concert contrast.
-            if step_idx == 2 {
+            // Swap upper/lower accent on alternating steps for concert contrast.
+            if step_idx >= 2 && step_idx % 2 == 0 {
                 col = if upper { lower_col } else { upper_col };
             }
             p.rgb = col;
@@ -525,6 +678,7 @@ fn build_mae(
             if let Some(m_slot) = movers.iter().position(|&mi| mi == fi) {
                 let (pan, tilt) = aim_preset(
                     show,
+                    topo,
                     f,
                     preset,
                     m_slot,
@@ -538,11 +692,12 @@ fn build_mae(
                 p.tilt = tilt;
                 p.dim = 0.90;
                 p.zoom = if prism_step { 0.35 } else { 0.18 };
-                // Smooth concert sweep motion.
-                p.fx = if step_idx % 2 == 0 { 3 } else { 1 }; // Pan sweep / Circle
+                // Smooth concert sweep motion varied per seed.
+                p.fx = FX_CHOICES[(step_idx + fx_shift) % FX_CHOICES.len()];
                 p.beats = (base_beats * 2.0).clamp(4.0, 16.0);
                 p.size = sweep_size;
                 p.spread = 0.25;
+                p.fx_spread_mode = spread_mode;
 
                 if rng.chance(cfg.white_ratio * 0.6) {
                     p.rgb = [255, 246, 232];
@@ -572,6 +727,7 @@ fn build_mae(
 #[allow(clippy::too_many_arguments)]
 fn build_uck(
     show: &Show,
+    topo: &crate::rig_topology::RigTopology,
     indices: &[usize],
     movers: &[usize],
     cx: f32,
@@ -581,29 +737,39 @@ fn build_uck(
     cfg: &AiShowConfig,
     rng: &mut XorShift64,
 ) -> (Vec<Step>, f32, f32, [u8; 3], f32) {
-    let rose = [238, 46, 134];
-    let magenta = [212, 28, 198];
-    let champagne = [255, 218, 160];
+    const GALA_PALETTES: [([u8; 3], [u8; 3], [u8; 3]); 5] = [
+        ([238, 46, 134], [212, 28, 198], [255, 218, 160]),  // Rose / Magenta / Champagne
+        ([235, 32, 62], [255, 168, 42], [255, 240, 215]),   // Ruby / Gold / Warm white
+        ([0, 212, 255], [48, 86, 255], [220, 242, 255]),    // Cyan / Indigo / Ice
+        ([18, 205, 150], [0, 150, 220], [255, 222, 165]),   // Emerald / Teal / Champagne
+        ([255, 108, 82], [168, 48, 255], [255, 210, 120]),  // Coral / Violet / Gold
+    ];
+    let (rose, magenta, champagne) = GALA_PALETTES[rng.usize(GALA_PALETTES.len())];
     let step_beats = (base_beats * 0.5).clamp(1.0, 8.0);
     // 1-beat blackout cut expressed in units of `step_beats`.
     let cut_len = (1.0 / step_beats).clamp(0.15, 1.0);
     let gobo_seed = rng.usize(8);
     let mover_count = movers.len().max(1);
 
-    // 6-step dramatic gala reveal:
-    // 0: Tight Center beam reveal
-    // 1: 1-beat blackout cut (pre-aimed to SplitLR)
-    // 2: SplitLR magenta/rose build
-    // 3: 1-beat blackout cut (pre-aimed to VShape)
-    // 4: VShape rising gala look
-    // 5: Wide magenta/rose prism FanOut finale
+    const POSE_POOL: [PositionPreset; 9] = [
+        PositionPreset::Center,
+        PositionPreset::SplitLR,
+        PositionPreset::VShape,
+        PositionPreset::FanOut,
+        PositionPreset::AFrame,
+        PositionPreset::Cross,
+        PositionPreset::FanIn,
+        PositionPreset::Sky,
+        PositionPreset::HighLow,
+    ];
+    let picks = pick_diverse_poses(&POSE_POOL, 4, rng);
     let plan: [(PositionPreset, bool, f32, f32, bool); 6] = [
-        (PositionPreset::Center, false, 0.72, 1.0, false),
-        (PositionPreset::SplitLR, true, 0.0, cut_len, false),
-        (PositionPreset::SplitLR, false, 0.82, 1.0, false),
-        (PositionPreset::VShape, true, 0.0, cut_len, false),
-        (PositionPreset::VShape, false, 0.92, 1.0, false),
-        (PositionPreset::FanOut, false, 1.0, 1.5, true),
+        (picks[0], false, 0.72, 1.0, false),
+        (picks[1], true, 0.0, cut_len, false),
+        (picks[1], false, 0.82, 1.0, false),
+        (picks[2], true, 0.0, cut_len, false),
+        (picks[2], false, 0.92, 1.0, false),
+        (picks[3], false, 1.0, 1.5, true),
     ];
 
     let mut steps = Vec::with_capacity(6);
@@ -627,6 +793,7 @@ fn build_uck(
             if let Some(m_slot) = movers.iter().position(|&mi| mi == fi) {
                 let (pan, tilt) = aim_preset(
                     show,
+                    topo,
                     f,
                     preset,
                     m_slot,
@@ -690,6 +857,7 @@ fn build_uck(
 #[allow(clippy::too_many_arguments)]
 fn build_fx_mix(
     show: &Show,
+    topo: &crate::rig_topology::RigTopology,
     indices: &[usize],
     movers: &[usize],
     cx: f32,
@@ -699,18 +867,32 @@ fn build_fx_mix(
     cfg: &AiShowConfig,
     rng: &mut XorShift64,
 ) -> (Vec<Step>, f32, f32, [u8; 3], f32) {
-    // 8-step rainbow phase-spread blending Pulse/Mae/Uck poses + periodic white strobe steps (3 & 7).
-    let poses = [
+    // 8-step rainbow phase-spread blending varied poses + periodic white strobe steps (3 & 7).
+    const POSE_POOL: [PositionPreset; 10] = [
         PositionPreset::Cross,
         PositionPreset::HighLow,
         PositionPreset::VShape,
-        PositionPreset::FanOut, // white strobe hit
+        PositionPreset::FanOut,
         PositionPreset::SplitLR,
         PositionPreset::Center,
         PositionPreset::Crowd,
-        PositionPreset::FanOut, // white strobe hit
+        PositionPreset::AFrame,
+        PositionPreset::CrissCross,
+        PositionPreset::FanIn,
     ];
+    let poses = pick_diverse_poses(&POSE_POOL, 8, rng);
     let base_hue = rng.next_f32();
+    let hue_step = 0.08 + rng.next_f32() * 0.14;
+    let phase_span = 0.25 + rng.next_f32() * 0.45;
+    const TRAJECTORIES: [usize; 9] = [1, 2, 3, 4, 5, 16, 18, 20, 21];
+    let traj_shift = rng.usize(TRAJECTORIES.len());
+    let spread_mode = match rng.usize(4) {
+        0 => crate::model::SpreadMode::Linear,
+        1 => crate::model::SpreadMode::CenterOut,
+        2 => crate::model::SpreadMode::EdgesIn,
+        _ => crate::model::SpreadMode::OddEven,
+    };
+    let use_wings = rng.chance(0.5);
     let fx_size = rng.range_f32(cfg.size_min, cfg.size_max).clamp(0.15, 0.85);
     let gobo_seed = rng.usize(8);
     let mover_count = movers.len().max(1);
@@ -725,7 +907,7 @@ fn build_fx_mix(
             let f = &show.fixtures[fi];
             let mut p = f.home;
             let phase_norm = slot_all as f32 / total_count as f32;
-            let hue = (base_hue + step_idx as f32 * 0.125 + phase_norm * 0.42).rem_euclid(1.0);
+            let hue = (base_hue + step_idx as f32 * hue_step + phase_norm * phase_span).rem_euclid(1.0);
 
             p.gobo = 0;
             p.prism = 0;
@@ -736,6 +918,7 @@ fn build_fx_mix(
             if let Some(m_slot) = movers.iter().position(|&mi| mi == fi) {
                 let (pan, tilt) = aim_preset(
                     show,
+                    topo,
                     f,
                     preset,
                     m_slot,
@@ -766,15 +949,25 @@ fn build_fx_mix(
                     };
                     p.dim = 0.94;
                     p.zoom = 0.25;
-                    p.fx = match step_idx % 4 {
-                        0 => 1, // Circle
-                        1 => 3, // Pan sweep
-                        2 => 5, // Fan
-                        _ => 2, // Figure eight
-                    };
+                    p.fx = TRAJECTORIES[(step_idx + traj_shift) % TRAJECTORIES.len()];
                     p.beats = base_beats;
                     p.size = fx_size * 0.6;
                     p.spread = 0.35;
+                    p.fx_spread_mode = spread_mode;
+                    if use_wings && step_idx % 2 == 0 {
+                        p.matricks = Some(crate::model::Matricks {
+                            wings: 2,
+                            ..Default::default()
+                        });
+                    } else if step_idx == 5 {
+                        p.fx = 0;
+                        p.flyout = Some(crate::model::FlyoutFx {
+                            beats: base_beats,
+                            tilt_deg: 38.0,
+                            phase: phase_norm * 0.8,
+                            duty: 0.56,
+                        });
+                    }
 
                     if rng.chance(cfg.gobo_prism_ratio) {
                         if has_gobo(show, f) {
@@ -843,6 +1036,7 @@ pub struct AlRitmoState {
     pub status: String,
     pub drop_strobe_until: f32,
     pub active_scene_id: Option<u32>,
+    pub last_style: Option<AiStyle>,
     rng: u64,
 }
 
@@ -851,8 +1045,8 @@ impl Default for AlRitmoState {
         Self {
             enabled: false,
             audio_speed_mix: 0.15,
-            min_phrase_s: 25.0,
-            max_phrase_s: 50.0,
+            min_phrase_s: 12.0,
+            max_phrase_s: 24.0,
             aperture: 1.0,
             tilt_min: -135.0,
             tilt_max: 135.0,
@@ -860,12 +1054,13 @@ impl Default for AlRitmoState {
             groups: BTreeSet::new(),
             style_weights: [25, 25, 25, 25],
             phrase_elapsed: 0.0,
-            next_switch_s: 32.0,
+            next_switch_s: 16.0,
             smoothed_speed: 1.0,
             resting: false,
             status: "Idle".into(),
             drop_strobe_until: 0.0,
             active_scene_id: None,
+            last_style: None,
             rng: 0x5A17_C0DE_1234_5678,
         }
     }
@@ -881,19 +1076,54 @@ impl AlRitmoState {
         next
     }
 
+    fn pick_style_avoiding(&mut self, weights: [u8; 4], avoid: Option<AiStyle>) -> AiStyle {
+        let mut prng = XorShift64(if self.rng == 0 { 0xDECA_FBAD } else { self.rng });
+        let non_zero = weights.iter().filter(|&&w| w > 0).count();
+        let mut picked = pick_style_weighted(weights, &mut prng);
+        if (non_zero >= 2 || weights.iter().sum::<u8>() == 0) && Some(picked) == avoid {
+            for _ in 0..4 {
+                let cand = pick_style_weighted(weights, &mut prng);
+                if Some(cand) != avoid {
+                    picked = cand;
+                    break;
+                }
+            }
+        }
+        self.rng = prng.0;
+        picked
+    }
+
     fn pick_drop_style(&mut self) -> AiStyle {
         let mut prng = XorShift64(if self.rng == 0 { 0xBEEF_F00D } else { self.rng });
-        let w_pulse = self.style_weights[0] as u32;
-        let w_fx = self.style_weights[3] as u32;
-        let style = if w_pulse + w_fx > 0 {
-            if (prng.usize((w_pulse + w_fx) as usize) as u32) < w_pulse {
-                AiStyle::Pulse
-            } else {
-                AiStyle::FxMix
-            }
-        } else {
+        let pool = [
+            (AiStyle::Pulse, self.style_weights[0] as u32),
+            (AiStyle::FxMix, self.style_weights[3] as u32),
+            (AiStyle::Uck, self.style_weights[2] as u32),
+        ];
+        let avail: Vec<(AiStyle, u32)> = pool.into_iter().filter(|&(_, w)| w > 0).collect();
+        let mut style = if avail.is_empty() {
             pick_style_weighted(self.style_weights, &mut prng)
+        } else {
+            let total: u32 = avail.iter().map(|&(_, w)| w).sum();
+            let mut roll = prng.usize(total as usize) as u32;
+            let mut out = avail[0].0;
+            for (st, w) in &avail {
+                if roll < *w {
+                    out = *st;
+                    break;
+                }
+                roll -= *w;
+            }
+            out
         };
+        if avail.len() >= 2 && Some(style) == self.last_style {
+            for (st, _) in avail {
+                if Some(st) != self.last_style {
+                    style = st;
+                    break;
+                }
+            }
+        }
         self.rng = prng.0;
         style
     }
@@ -965,6 +1195,7 @@ impl AlRitmoState {
             let style = self.pick_drop_style();
             if let Some(sid) = generate_ai_show(show, Some(style), cfg) {
                 self.active_scene_id = Some(sid);
+                self.last_style = Some(style);
                 action.switch_scene = Some(sid);
             }
             action.trigger_drop_strobe = true;
@@ -973,16 +1204,20 @@ impl AlRitmoState {
             self.next_switch_s = self.roll_next_phrase_s();
             self.status = "Drop! Strobe + fresh look".into();
         } else if self.active_scene_id.is_none() {
-            if let Some(sid) = generate_ai_show(show, None, cfg) {
+            let style = self.pick_style_avoiding(cfg.style_weights, self.last_style);
+            if let Some(sid) = generate_ai_show(show, Some(style), cfg) {
                 self.active_scene_id = Some(sid);
+                self.last_style = Some(style);
                 action.switch_scene = Some(sid);
             }
             self.phrase_elapsed = 0.0;
             self.next_switch_s = self.roll_next_phrase_s();
             self.status = format!("Live · {:.0} BPM", live_bpm.clamp(40.0, 240.0));
         } else if self.phrase_elapsed >= self.next_switch_s && on_beat_one {
-            if let Some(sid) = generate_ai_show(show, None, cfg) {
+            let style = self.pick_style_avoiding(cfg.style_weights, self.last_style);
+            if let Some(sid) = generate_ai_show(show, Some(style), cfg) {
                 self.active_scene_id = Some(sid);
+                self.last_style = Some(style);
                 action.switch_scene = Some(sid);
             }
             self.phrase_elapsed = 0.0;
@@ -997,6 +1232,24 @@ impl AlRitmoState {
             );
         }
 
+        if let Some(sid) = action.switch_scene {
+            // Keep at most 4 unreferenced live "AI " scenes so Al Ritmo never floods the scene pool.
+            let mut live_ai: Vec<u32> = show
+                .scenes
+                .iter()
+                .filter(|s| {
+                    s.id != sid
+                        && s.name.starts_with("AI ")
+                        && !show.cues.iter().any(|c| c.scene == s.id)
+                        && !show.on_air.contains(&s.id)
+                })
+                .map(|s| s.id)
+                .collect();
+            while live_ai.len() > 3 {
+                let drop_id = live_ai.remove(0);
+                show.scenes.retain(|s| s.id != drop_id);
+            }
+        }
         cfg.style_weights = prev_weights;
         cfg.groups = prev_groups;
         action
@@ -1052,194 +1305,12 @@ impl AlRitmoState {
     }
 }
 
-/// Computes `(start_s, end_s, normalized_rms_energy)` for each section of `track`
-/// directly from `track.sections` and `track.waveform`.
-fn section_energy_spans(track: &Track) -> Vec<(f32, f32, f32)> {
-    let duration = track.duration.max(0.0);
-    if duration <= 0.1 {
-        return vec![];
-    }
-
-    let first = track.first.clamp(0.0, (duration * 0.25).min(8.0));
-    let mut cuts: Vec<f32> = track
-        .sections
-        .iter()
-        .copied()
-        .filter(|&t| t.is_finite() && t > first + 1.5 && t < duration - 1.5)
-        .collect();
-    cuts.sort_by(f32::total_cmp);
-
-    // Deduplicate boundaries closer than 2 seconds.
-    let mut boundaries = vec![first];
-    for t in cuts {
-        if t - *boundaries.last().unwrap() >= 2.0 {
-            boundaries.push(t);
-        }
-    }
-
-    // If the track has no detected section boundaries, divide evenly by 8-bar phrases.
-    if boundaries.len() == 1 {
-        let bpm = track.bpm.clamp(40.0, 240.0);
-        let bar_s = 240.0 / bpm;
-        let step_s = (bar_s * 8.0).clamp(6.0, 32.0);
-        let mut t = first + step_s;
-        while t < duration - 2.0 {
-            boundaries.push(t);
-            t += step_s;
-        }
-    }
-    boundaries.push(duration);
-
-    let wf = &track.waveform;
-    let mut raw = Vec::with_capacity(boundaries.len() - 1);
-    let mut max_rms = 0.0f32;
-
-    for pair in boundaries.windows(2) {
-        let (a_s, b_s) = (pair[0], pair[1]);
-        let rms = if !wf.is_empty() {
-            let n = wf.len();
-            let ia = ((a_s / duration) * n as f32).floor().clamp(0.0, (n - 1) as f32) as usize;
-            let ib = ((b_s / duration) * n as f32).ceil().clamp((ia + 1) as f32, n as f32) as usize;
-            let slice = &wf[ia..ib];
-            (slice.iter().map(|&x| x * x).sum::<f32>() / slice.len().max(1) as f32).sqrt()
-        } else {
-            0.5
-        };
-        max_rms = max_rms.max(rms);
-        raw.push((a_s, b_s, rms));
-    }
-
-    raw.into_iter()
-        .map(|(a, b, rms)| {
-            let norm = if max_rms > 1e-5 {
-                (rms / max_rms).clamp(0.0, 1.0)
-            } else {
-                0.5
-            };
-            (a, b, norm)
-        })
-        .collect()
-}
-
-/// Automatically generates energy-matched AI scenes and appends timed `Cue`s across `track`.
-///
-/// Low-energy sections receive smooth `Mae` ballad looks; medium-energy sections build with `Uck`/`Mae`;
-/// high-energy sections receive `Pulse`/`FxMix` plus a drop `CueAction::Strobe` on major energy jumps.
-/// Never activates Pyro/Laser/Effect fixtures. Returns the number of cues created.
-pub fn auto_program_timeline(show: &mut Show, track: &Track, cfg: &mut AiShowConfig) -> usize {
-    if participating_indices(show, &cfg.groups).is_empty() {
-        return 0;
-    }
-    let spans = section_energy_spans(track);
-    if spans.is_empty() {
-        return 0;
-    }
-
-    let orig_speed = cfg.speed_beats;
-    let orig_size_max = cfg.size_max;
-    let bpm = track.bpm.clamp(40.0, 240.0);
-    let beat_s = 60.0 / bpm;
-
-    let mut created = 0usize;
-    let mut prev_energy = 0.0f32;
-
-    for (idx, (start_s, end_s, energy)) in spans.into_iter().enumerate() {
-        let dur = (end_s - start_s).max(0.5);
-        let (style, fade, label_prefix) = if energy < 0.38 {
-            cfg.speed_beats = (orig_speed * 2.0).clamp(4.0, 16.0);
-            cfg.size_max = orig_size_max.min(0.42).max(cfg.size_min);
-            (AiStyle::Mae, (1.5f32).min(dur * 0.35), "Ballad")
-        } else if energy < 0.72 {
-            cfg.speed_beats = orig_speed;
-            cfg.size_max = orig_size_max;
-            let st = if idx % 2 == 0 { AiStyle::Uck } else { AiStyle::Mae };
-            (st, (0.75f32).min(dur * 0.25), "Build")
-        } else {
-            cfg.speed_beats = (orig_speed * 0.5).clamp(1.0, 8.0);
-            cfg.size_max = orig_size_max.max(0.55);
-            let st = if idx % 2 == 0 {
-                AiStyle::Pulse
-            } else {
-                AiStyle::FxMix
-            };
-            (st, (0.25f32).min(dur * 0.15), "Peak")
-        };
-
-        let Some(scene_id) = generate_ai_show(show, Some(style), cfg) else {
-            continue;
-        };
-
-        // Soften low-energy ballad looks to warm concert ambiance.
-        if energy < 0.38 {
-            if let Some(sc) = show.scenes.iter_mut().find(|s| s.id == scene_id) {
-                sc.level = 0.72;
-                let warm = [255, 196, 128];
-                for p in sc.looks.values_mut() {
-                    p.rgb = [
-                        ((p.rgb[0] as u16 + warm[0] as u16) / 2) as u8,
-                        ((p.rgb[1] as u16 + warm[1] as u16) / 2) as u8,
-                        ((p.rgb[2] as u16 + warm[2] as u16) / 2) as u8,
-                    ];
-                    p.dim *= 0.78;
-                }
-                for step in &mut sc.chase.steps {
-                    for p in step.looks.values_mut() {
-                        p.rgb = [
-                            ((p.rgb[0] as u16 + warm[0] as u16) / 2) as u8,
-                            ((p.rgb[1] as u16 + warm[1] as u16) / 2) as u8,
-                            ((p.rgb[2] as u16 + warm[2] as u16) / 2) as u8,
-                        ];
-                        p.dim *= 0.78;
-                    }
-                }
-            }
-        }
-
-        let at = (start_s * 1000.0).round() / 1000.0;
-        let is_drop = idx > 0 && energy >= 0.72 && prev_energy < 0.62 && (energy - prev_energy) >= 0.20;
-
-        show.cues.push(Cue {
-            scene: scene_id,
-            name: format!("{} {} ({})", label_prefix, idx + 1, style.label()),
-            at,
-            fade,
-            hold: dur,
-            follow: false,
-            track: 0,
-            timed: true,
-            action: CueAction::Look,
-            ..Default::default()
-        });
-        created += 1;
-
-        if is_drop {
-            let strobe_dur = (beat_s * 2.0).clamp(0.5, 1.5);
-            show.cues.push(Cue {
-                scene: scene_id,
-                name: format!("Drop Strobe {}", idx + 1),
-                at,
-                fade: 0.0,
-                hold: strobe_dur,
-                follow: true,
-                track: 0,
-                timed: true,
-                action: CueAction::Strobe {
-                    duration: strobe_dur,
-                    rate: 12.0,
-                    mode: 0,
-                    white: true,
-                },
-                ..Default::default()
-            });
-            created += 1;
-        }
-
-        prev_energy = energy;
-    }
-
-    cfg.speed_beats = orig_speed;
-    cfg.size_max = orig_size_max;
-    created
+#[cfg(test)]
+use crate::{model::CueAction, music::Track};
+#[cfg(test)]
+pub fn auto_program_timeline(show:&mut Show, track:&Track, cfg:&mut AiShowConfig)->usize{
+    let directive=crate::auto_director::ShowDirective::from_brief(&cfg.brief);
+    crate::auto_director::orchestrate_auto_show(show,track,&directive,cfg,&Default::default()).cues_created
 }
 
 #[cfg(test)]
@@ -1342,6 +1413,65 @@ mod tests {
         for c in &show.cues[before..] {
             let sc = show.scene(c.scene).unwrap();
             assert!(!sc.looks.contains_key(&pyro_id));
+        }
+    }
+
+    #[test]
+    fn repeated_ai_show_generations_vary_poses_and_palettes_and_al_ritmo_avoids_back_to_back_style() {
+        let mut show = Show::demo();
+        let mut cfg = AiShowConfig::default();
+        for style in AiStyle::ALL {
+            let mut signatures = std::collections::BTreeSet::new();
+            for _ in 0..3 {
+                let sid = generate_ai_show(&mut show, Some(style), &mut cfg).unwrap();
+                let sc = show.scene(sid).unwrap();
+                let sig: Vec<_> = sc
+                    .chase
+                    .steps
+                    .iter()
+                    .map(|st| {
+                        st.looks
+                            .iter()
+                            .map(|(&id, p)| (id, p.pan.round() as i32, p.tilt.round() as i32, p.rgb, p.fx))
+                            .collect::<Vec<_>>()
+                    })
+                    .collect();
+                signatures.insert(sig);
+            }
+            assert!(
+                signatures.len() >= 2,
+                "repeated {style:?} generations must vary poses/palettes/fx"
+            );
+        }
+
+        let mut ar = AlRitmoState {
+            enabled: true,
+            min_phrase_s: 8.0,
+            max_phrase_s: 10.0,
+            ..Default::default()
+        };
+        let mut prev_style = None;
+        for step_idx in 0..8 {
+            ar.phrase_elapsed = ar.next_switch_s + 0.5;
+            let act = ar.step(
+                0.05,
+                step_idx as f32 * 10.0 + 1.0,
+                0.0,
+                0.6,
+                124.0,
+                true,
+                false,
+                false,
+                false,
+                &mut show,
+                &mut cfg,
+            );
+            assert!(act.switch_scene.is_some());
+            let cur = ar.last_style.expect("last_style recorded");
+            if let Some(prev) = prev_style {
+                assert_ne!(cur, prev, "AlRitmo repeated style {cur:?} back-to-back at step {step_idx}");
+            }
+            prev_style = Some(cur);
         }
     }
 }

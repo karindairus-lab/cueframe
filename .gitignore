@@ -10,3 +10,7 @@
 /MECHANICS.md
 /mechanics.json
 /tools/pack_library.py
+
+# Python bytecode
+__pycache__/
+*.pyc

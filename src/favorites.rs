@@ -310,7 +310,10 @@ impl Desk {
                             );
 
                             if res.clicked() {
-                                pending = Some(FavAction::Trigger(item.kind, item.id));
+                                let id=if item.kind==FavoriteKind::Cue {
+                                    item.cue_index(&self.show.cues).map_or(u32::MAX,|i|i as u32)
+                                }else{item.id};
+                                pending = Some(FavAction::Trigger(item.kind, id));
                             }
                             res.context_menu(|ui| {
                                 if ui.add_enabled(idx > 0, Button::new("Move Left")).clicked() {
@@ -342,7 +345,8 @@ impl Desk {
                     self.apply_preset(id);
                 }
                 FavAction::Trigger(FavoriteKind::Cue, id) => {
-                    self.fire_cue(id as usize);
+                    if id==u32::MAX {self.notify("This cue is not in the current song.",true);}
+                    else {self.fire_cue(id as usize);}
                 }
                 FavAction::MoveLeft(idx) if idx > 0 => {
                     self.show.favorites.swap(idx - 1, idx);
@@ -396,7 +400,7 @@ impl Desk {
                 }
             }
             FavoriteKind::Cue => {
-                let idx = item.id as usize;
+                let Some(idx)=item.cue_index(&self.show.cues) else {return (item.label.clone(),"UNAVAILABLE",WARN,false)};
                 let active = self.cue == Some(idx);
                 if let Some(c) = self.show.cues.get(idx) {
                     let label = if item.label.trim().is_empty() { c.name.clone() } else { item.label.clone() };
@@ -433,6 +437,7 @@ impl Desk {
             if let Some(sc) = self.show.scene(id) {
                 self.show.favorites.push(FavoriteItem {
                     kind: FavoriteKind::Scene,
+                    cue_key:None,
                     id: sc.id,
                     label: sc.name.clone(),
                 });

@@ -146,7 +146,7 @@ impl PositionPreset {
                 if floor { v(cx, rig + 1.5, 0.0) } else { v(cx, deck + 1.1, 0.0) }
             }
             Self::Curtain => {
-                if floor { v(f.pos.x, rig + 4.5, f.pos.z) } else { v(f.pos.x, deck, f.pos.z + 0.25 * k) }
+                f.pos + v(0., if floor { 1. } else { -1. }, 0.)
             }
             Self::VShape => {
                 let tx = f.pos.x + u * half_w * 0.55 * k;

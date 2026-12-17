@@ -42,6 +42,7 @@ fn main() {
             .expect("macOS Objective-C compiler")
             .success());
         for framework in [
+            "AppKit",
             "OpenGL",
             "AVFoundation",
             "CoreMedia",

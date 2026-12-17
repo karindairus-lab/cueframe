@@ -31,6 +31,79 @@ pub const WAVE_ATTRS:&[&str]=&["Pan","Tilt","Dimmer","Zoom","Focus","Iris","Fros
 pub const KEYS:&str="1234567890qwertyuiopasdfghjklzxcvbnm";
 #[derive(Clone,Copy,Debug,Serialize,Deserialize,PartialEq)]
 pub struct TiltSaw{pub beats:f32,pub size:f32,pub phase:f32}
+
+/// Concert Flyout: sweeps tilt upward while lit, fades out at the peak, and returns
+/// in the dark (Move-in-Black) so fixtures never visibly whip downward.
+#[derive(Clone,Copy,Debug,Serialize,Deserialize,PartialEq)]
+pub struct FlyoutFx{
+    pub beats:f32,
+    pub tilt_deg:f32,
+    pub phase:f32,
+    pub duty:f32,
+}
+
+impl FlyoutFx{
+    fn apply(self,p:&mut Program,beats:f32,show:&Show,fixture:&Fixture){
+        let f=(beats/self.beats.max(0.25)-self.phase).rem_euclid(1.);
+        let duty=self.duty.clamp(0.25,0.85);
+        let smooth=|u:f32|{let u=u.clamp(0.,1.);u*u*(3.-2.*u)};
+        let pos=if f<duty{
+            let u=f/duty;
+            let env=if u<0.12{smooth(u/0.12)}else if u>0.78{smooth((1.-u)/0.22)}else{1.};
+            p.dim*=env;
+            smooth(u)
+        }else{
+            let u=(f-duty)/(1.-duty);
+            p.dim=0.;
+            1.-smooth(u)
+        };
+        let range=show.profiles[fixture.profile].tilt.max(1.);
+        let dir_sign=if p.tilt<0.{-1.}else{1.};
+        p.tilt=(p.tilt+dir_sign*self.tilt_deg*pos).clamp(-range*0.5,range*0.5);
+    }
+}
+
+#[derive(Clone,Copy,Debug,Serialize,Deserialize,PartialEq)]
+pub struct PrismSync {
+    pub at: f32,
+    pub phase: f32,
+    pub from: f32,
+    pub to: f32,
+    pub span: f32,
+    pub pulse: bool,
+}
+
+impl PrismSync {
+    // Integrate in beats so a seek and continuous playback land on the same facet.
+    pub fn sample(self, beat: f32) -> (f32, f32) {
+        let clock = |b: f32| if self.pulse { b + 0.18 * (TAU * b).sin() / TAU } else { b };
+        let x = clock(beat) - clock(self.at);
+        let length = (clock(self.at + self.span) - clock(self.at)).max(0.001);
+        let ramp = x.clamp(0., length);
+        let rate = self.from + (self.to - self.from) * (ramp / length);
+        let turns = self.phase + 0.5 * (self.from + rate) * ramp + rate * (x - ramp);
+        (turns.rem_euclid(1.), rate)
+    }
+
+    fn apply(self, p: &mut Program, beat: f32, show: &Show, f: &Fixture) {
+        let (turns, rate) = self.sample(beat);
+        if !turns.is_finite() || !rate.is_finite() { return; }
+        let side = if f.pos.x < 0. { -1. } else { 1. };
+        p.prism_angle = Some((side * turns * 360.).rem_euclid(360.));
+        let beat_s = show.music.as_ref().and_then(|t| {
+            let i = (beat as usize).min(t.beats.len().saturating_sub(2));
+            Some(*t.beats.get(i + 1)? - t.beats[i])
+        }).filter(|s| *s > 0.).unwrap_or_else(|| 60. / show.bpm.max(1.));
+        let pulse = if self.pulse { 1. + 0.18 * (TAU * beat).cos() } else { 1. };
+        // Match the existing 1.5π rad/s preview motor scale. Real wheels retain their own calibration.
+        let speed = (rate * pulse / (beat_s * 0.75)).clamp(0., 1.);
+        p.prism_rot = if show.profiles[f.profile].physics.bidirectional_prism {
+            (128. + side * 127. * speed).round() as u8
+        } else {
+            (255. * speed).round() as u8
+        };
+    }
+}
 #[derive(Clone,Copy,Debug,Default,PartialEq,Eq,Serialize,Deserialize)]
 pub enum PresetKind{#[default] All,Dimmer,Position,Color,Beam}
 #[derive(Clone,Copy,Debug,Default,PartialEq,Eq,Serialize,Deserialize)]
@@ -74,6 +147,7 @@ pub mod attr_mask{
 pub struct Matricks{pub groups:u8,pub blocks:u8,pub wings:u8,pub form:u8,pub phase:f32}
 impl Default for Matricks{fn default()->Self{Self{groups:0,blocks:1,wings:1,form:0,phase:0.}}}
 fn default_aperture_cycles()->f32{4.0}
+pub fn default_prism_rays()->u8{8}
 fn default_iris()->u8{255}
 fn default_shutter_rot()->u8{128}
 fn default_fx_width()->f32{0.5}
@@ -95,8 +169,10 @@ pub struct Program {
     pub rgb:[u8;3],pub dim:f32,pub pan:f32,pub tilt:f32,pub zoom:f32,pub strobe:f32,pub white:u8,pub amber:u8,pub uv:u8,
     pub gobo:u8,pub prism:u8,pub frost:u8,pub focus:u8,pub gobo_rot:u8,pub prism_rot:u8,pub fx:usize,pub beats:f32,pub size:f32,pub spread:f32,
     pub prism_rays:Option<u8>,pub prism_spread:Option<f32>,pub prism_angle:Option<f32>,
+    #[serde(default,skip_serializing_if="Option::is_none")]pub prism_sync:Option<PrismSync>,
     #[serde(skip_serializing_if="Option::is_none")]pub fx_slot:Option<f32>,
     #[serde(skip_serializing_if="Option::is_none")]pub tilt_saw:Option<TiltSaw>,
+    #[serde(default,skip_serializing_if="Option::is_none")]pub flyout:Option<FlyoutFx>,
     #[serde(default,skip_serializing_if="Option::is_none")]pub preset_pos:Option<u32>,
     #[serde(default,skip_serializing_if="Option::is_none")]pub preset_color:Option<u32>,
     #[serde(default,skip_serializing_if="Option::is_none")]pub preset_beam:Option<u32>,
@@ -121,8 +197,12 @@ pub struct Program {
     #[serde(default="default_fx_aspect",skip_serializing_if="is_default_fx_aspect")]pub fx_aspect:f32,
     #[serde(default)]pub fx_smooth:f32,
 }
-impl Default for Program{fn default()->Self{Self{ctb:0,animation:0,wave_attr:0,from_dmx:false,signal_lost:false,device_macro:0,lamp_power:None,prism_mix:None,gobo_transit:None,rgb:[255;3],dim:1.,pan:0.,tilt:0.,zoom:0.,strobe:0.,white:0,amber:0,uv:0,gobo:0,prism:0,frost:0,focus:128,gobo_rot:0,prism_rot:0,fx:0,beats:4.,size:0.35,spread:0.25,prism_rays:None,prism_spread:None,prism_angle:None,fx_slot:None,tilt_saw:None,preset_pos:None,preset_color:None,preset_beam:None,matricks:None,fx_angle:0.,aperture_min:None,aperture_cycles:4.,pixel_bar_mode:0,iris:255,cto:0,pt_speed:0,shutter_blades:[0;4],shutter_rot:128,active_mask:0,color_split:0.,color_secondary:None,fx_spread_mode:SpreadMode::Linear,fx_dir:FxDir::Forward,fx_phase_from:0.,fx_phase_to:0.,fx_width:0.5,fx_aspect:1.0,fx_smooth:0.}}}
+impl Default for Program{fn default()->Self{Self{ctb:0,animation:0,wave_attr:0,from_dmx:false,signal_lost:false,device_macro:0,lamp_power:None,prism_mix:None,gobo_transit:None,rgb:[255;3],dim:1.,pan:0.,tilt:0.,zoom:0.,strobe:0.,white:0,amber:0,uv:0,gobo:0,prism:0,frost:0,focus:128,gobo_rot:0,prism_rot:0,fx:0,beats:4.,size:0.35,spread:0.25,prism_rays:None,prism_spread:None,prism_angle:None,prism_sync:None,fx_slot:None,tilt_saw:None,flyout:None,preset_pos:None,preset_color:None,preset_beam:None,matricks:None,fx_angle:0.,aperture_min:None,aperture_cycles:4.,pixel_bar_mode:0,iris:255,cto:0,pt_speed:0,shutter_blades:[0;4],shutter_rot:128,active_mask:0,color_split:0.,color_secondary:None,fx_spread_mode:SpreadMode::Linear,fx_dir:FxDir::Forward,fx_phase_from:0.,fx_phase_to:0.,fx_width:0.5,fx_aspect:1.0,fx_smooth:0.}}}
 impl Program{
+    pub fn pause_prism(&mut self,profile:&Profile){
+        if self.prism_sync.is_some(){self.prism_rot=if profile.physics.bidirectional_prism{128}else{0};}
+    }
+    pub fn has_fx(&self)->bool{self.fx!=0 || self.tilt_saw.is_some() || self.flyout.is_some() || self.prism_sync.is_some()}
     pub fn has_attr(self,bit:u16)->bool{self.active_mask==0||(self.active_mask&bit)!=0}
     pub fn set_fx(&mut self,fx:usize){
         let is_move=(1..=5).contains(&fx)||(16..=24).contains(&fx);
@@ -144,6 +224,7 @@ impl Program{
         let mix=|a:f32,b:f32,t:f32|a+(b-a)*t;
         let mix_u8=|a:u8,b:u8,t:f32|mix(a as f32,b as f32,t).round().clamp(0.,255.) as u8;
         let mut p=if dim_t<0.5{self}else{b};
+        if self.prism_sync.is_some() && b.prism_sync.is_some(){p.prism_sync=b.prism_sync;}
         p.rgb=std::array::from_fn(|i|mix_u8(self.rgb[i],b.rgb[i],col_t));
         p.dim=mix(self.dim,b.dim,dim_t);p.pan=mix(self.pan,b.pan,pos_t);p.tilt=mix(self.tilt,b.tilt,pos_t);p.zoom=mix(self.zoom,b.zoom,beam_t);
         p.white=mix_u8(self.white,b.white,col_t);p.amber=mix_u8(self.amber,b.amber,col_t);p.uv=mix_u8(self.uv,b.uv,col_t);p.cto=mix_u8(self.cto,b.cto,col_t);p.ctb=mix_u8(self.ctb,b.ctb,col_t);
@@ -1076,6 +1157,14 @@ impl Profile{
             prism:byte("prism",0),frost:byte("frost",0),focus,gobo_rot:byte("goboRotation",0),prism_rot:byte("prismRotation",0),
             strobe:byte("strobe",0) as f32/255.,iris:byte("iris",255),cto,pt_speed:byte("speed",0),..Default::default()}
     }
+    pub fn wheel_only(&self)->bool{
+        !self.wheel.is_empty() && !self.channels.iter().any(|a|matches!(a.as_str(),"red"|"green"|"blue"|"cyan"|"magenta"|"yellow"))
+    }
+    /// The encoder, preview and jump mask must choose the same physical slot.
+    pub fn nearest_wheel(&self,rgb:[u8;3])->usize{
+        self.wheel.iter().enumerate().min_by_key(|(_,(_,swatch))|rgb.iter().zip(swatch)
+            .map(|(&a,&b)|(a as i32-b as i32).pow(2)).sum::<i32>()).map_or(0,|(i,_)|i)
+    }
     pub fn wheel_color(&self,byte:u8)->[u8;3]{
         self.wheel.iter().min_by_key(|(v,_)|v.abs_diff(byte)).map_or([255;3],|(_,c)|*c)
     }
@@ -1232,14 +1321,19 @@ fn default_tracking()->bool{true}
 fn default_mib_fade()->f32{1.0}
 #[derive(Clone,Serialize,Deserialize,PartialEq,Debug)]
 #[serde(default)]
-pub struct Cue{#[serde(default,skip_serializing_if="Option::is_none")]pub haze:Option<f32>,pub scene:u32,pub name:String,pub at:f32,pub fade:f32,pub hold:f32,pub follow:bool,
+pub struct Cue{
+    /// Only pinned cues need a persistent identity. The row number can change.
+    #[serde(default,skip_serializing_if="Option::is_none")]pub pin:Option<u32>,
+    #[serde(default)]pub ending:bool,
+    #[serde(default,skip_serializing_if="Option::is_none")]pub generated:Option<bool>,
+    #[serde(default,skip_serializing_if="Option::is_none")]pub haze:Option<f32>,pub scene:u32,pub name:String,pub at:f32,pub fade:f32,pub hold:f32,pub follow:bool,
     #[serde(default)]pub track:usize,#[serde(default="timed")]pub timed:bool,#[serde(default)]pub action:CueAction,
     #[serde(default)]pub delay:f32,#[serde(default,skip_serializing_if="Option::is_none")]pub pos_fade:Option<f32>,
     #[serde(default,skip_serializing_if="Option::is_none")]pub color_fade:Option<f32>,#[serde(default,skip_serializing_if="Option::is_none")]pub out_fade:Option<f32>,#[serde(default)]pub mib:bool,
     #[serde(default="default_tracking")]pub tracking:bool,
     #[serde(default,skip_serializing_if="Option::is_none")]pub beam_fade:Option<f32>,
     #[serde(default="default_mib_fade")]pub mib_fade:f32}
-impl Default for Cue{fn default()->Self{Self{haze:None,scene:0,name:String::new(),at:0.,fade:0.,hold:0.,follow:false,track:0,timed:false,action:CueAction::default(),delay:0.,pos_fade:None,color_fade:None,out_fade:None,mib:false,tracking:true,beam_fade:None,mib_fade:1.0}}}
+impl Default for Cue{fn default()->Self{Self{pin:None,ending:false,generated:None,haze:None,scene:0,name:String::new(),at:0.,fade:0.,hold:0.,follow:false,track:0,timed:false,action:CueAction::default(),delay:0.,pos_fade:None,color_fade:None,out_fade:None,mib:false,tracking:true,beam_fade:None,mib_fade:1.0}}}
 fn timed()->bool{true}
 #[derive(Clone,Copy,Debug,Default,PartialEq,Serialize,Deserialize)]
 pub enum CueAction{#[default] Look,Blackout{all:bool},Strobe{duration:f32,rate:f32,mode:usize,white:bool}}
@@ -1255,15 +1349,18 @@ impl Default for Group{fn default()->Self{Self{name:String::new(),fixtures:Vec::
 pub struct Pixels{pub cols:usize,pub rows:usize,pub mode:usize,pub colors:[[u8;3];2],pub speed:f32,pub scale:f32,pub mirrored:bool,pub image:Vec<[u8;3]>,pub image_w:usize,pub image_h:usize}
 impl Default for Pixels{fn default()->Self{Self{cols:16,rows:8,mode:0,colors:[[86,233,224],[181,67,250]],speed:1.,scale:1.,mirrored:false,image:vec![],image_w:0,image_h:0}}}
 impl Pixels{
-    pub fn sample(&self,mode:usize,mut x:f32,y:f32,t:f32)->[u8;3]{
+    pub fn sample(&self,mode:usize,x:f32,y:f32,t:f32)->[u8;3]{
+        self.sample_colors(mode,x,y,t,self.colors)
+    }
+    fn sample_colors(&self,mode:usize,mut x:f32,y:f32,t:f32,colors:[[u8;3];2])->[u8;3]{
         if self.mirrored{x=(x*2.-1.).abs()}
         let phase=t*self.speed*0.15;
         if mode==3 && self.image_w>0 && self.image_h>0 {
             let i=((x-phase).rem_euclid(1.)*self.image_w as f32) as usize;let j=(y.clamp(0.,0.99999)*self.image_h as f32) as usize;
             if let Some(c)=self.image.get(j*self.image_w+i){return *c}
         }
-        let k=match mode{1=>((x-0.5).hypot(y-0.5)*5.*self.scale-phase)*TAU,2=>return self.colors[(((x*8.*self.scale+phase).floor() as i32+(y*4.*self.scale).floor() as i32)&1) as usize],_=>((x+0.35*y)*self.scale-phase)*TAU};
-        let g=k.sin()*0.5+0.5;std::array::from_fn(|i|((1.-g)*self.colors[0][i] as f32+g*self.colors[1][i] as f32) as u8)
+        let k=match mode{1=>((x-0.5).hypot(y-0.5)*5.*self.scale-phase)*TAU,2=>return colors[(((x*8.*self.scale+phase).floor() as i32+(y*4.*self.scale).floor() as i32)&1) as usize],_=>((x+0.35*y)*self.scale-phase)*TAU};
+        let g=k.sin()*0.5+0.5;std::array::from_fn(|i|((1.-g)*colors[0][i] as f32+g*colors[1][i] as f32) as u8)
     }
 }
 #[derive(Clone,Debug,Default,PartialEq,Serialize,Deserialize)]
@@ -1272,7 +1369,68 @@ pub struct Layout2D{pub name:String,pub positions:BTreeMap<u32,[f32;2]>,#[serde(
 #[derive(Clone,Copy,Debug,PartialEq,Eq,Serialize,Deserialize)]
 pub enum FavoriteKind{Preset,Scene,Cue}
 #[derive(Clone,Debug,PartialEq,Eq,Serialize,Deserialize)]
-pub struct FavoriteItem{pub kind:FavoriteKind,pub id:u32,pub label:String}
+pub struct FavoriteItem{pub kind:FavoriteKind,pub id:u32,pub label:String,
+    #[serde(default,skip_serializing_if="Option::is_none")]pub cue_key:Option<u32>}
+impl FavoriteItem {
+    pub fn cue_index(&self, cues:&[Cue])->Option<usize>{
+        if self.kind!=FavoriteKind::Cue {return None;}
+        match self.cue_key {
+            Some(key) => cues.iter().position(|c| c.pin==Some(key)),
+            None => cues.get(self.id as usize).map(|_| self.id as usize),
+        }
+    }
+}
+impl Cue {
+    pub fn end_time(&self)->f32 {
+        let flash=if let CueAction::Strobe{duration,..}=self.action { duration }else{0.};
+        self.at + self.delay + self.hold.max(self.fade)
+            .max(self.pos_fade.unwrap_or(0.)).max(self.color_fade.unwrap_or(0.))
+            .max(self.beam_fade.unwrap_or(0.)).max(self.out_fade.unwrap_or(0.)).max(flash)
+    }
+    pub fn is_generated(&self)->bool {
+        self.generated.unwrap_or_else(||self.name.starts_with(crate::auto_director::AUTO_CUE_PREFIX))
+    }
+}
+fn default_true_val()->bool{true}
+fn default_led_weight()->f32{0.45}
+fn default_seed_val()->u64{1}
+#[derive(Clone,Serialize,Deserialize,PartialEq,Debug)]
+#[serde(default)]
+pub struct MediaShowSlot{
+    pub id:u32,
+    pub name:String,
+    pub track:crate::music::Track,
+    pub vibe_brief:String,
+    #[serde(default)]pub motion_genre:crate::auto_director::MotionGenre,
+    #[serde(default)]pub parallel_beams:bool,
+    #[serde(default)]pub beam_combo:crate::auto_director::BeamCombo,
+    #[serde(default)]pub hit_rate:crate::auto_director::HitRate,
+    #[serde(default="default_prism_rays")]pub prism_rays:u8,
+    #[serde(default)]pub palette_override:crate::auto_director::PaletteFamily,
+    #[serde(default)]pub fan_width:crate::auto_director::FanWidth,
+    #[serde(default)]pub prism_mode:crate::auto_director::PrismMode,
+    #[serde(default="default_true_val")]pub use_floor_halo:bool,
+    #[serde(default)]pub allow_gobo:bool,
+    #[serde(default="default_true_val")]pub sync_led_wall:bool,
+    #[serde(default,skip_serializing_if="Option::is_none")]pub linked_led_object_id:Option<u32>,
+    #[serde(default="default_true_val")]pub allow_strobe:bool,
+    #[serde(default="default_true_val")]pub allow_blinder:bool,
+    #[serde(default="default_true_val")]pub blackout_before_drop:bool,
+    #[serde(default)]pub auto_haze:bool,
+    #[serde(default="default_led_weight")]pub led_color_weight:f32,
+    #[serde(default="default_seed_val")]pub seed:u64,
+    #[serde(default,skip_serializing_if="Vec::is_empty")]pub cues:Vec<Cue>,
+}
+impl Default for MediaShowSlot{
+    fn default()->Self{
+        Self{
+            id:0,name:String::new(),track:Default::default(),vibe_brief:String::new(),motion_genre:Default::default(),parallel_beams:false,beam_combo:Default::default(),hit_rate:Default::default(),prism_rays:default_prism_rays(),
+            palette_override:Default::default(),fan_width:Default::default(),prism_mode:Default::default(),use_floor_halo:true,allow_gobo:false,
+            sync_led_wall:true,linked_led_object_id:None,allow_strobe:true,allow_blinder:true,
+            blackout_before_drop:true,auto_haze:false,led_color_weight:0.45,seed:1,cues:vec![],
+        }
+    }
+}
 #[derive(Clone,Serialize,Deserialize,PartialEq,Debug)]
 #[serde(default)]
 pub struct Show{
@@ -1280,9 +1438,11 @@ pub struct Show{
     pub on_air:Vec<u32>,pub programmer:Looks,pub groups:Vec<Group>,pub pages:Vec<String>,pub palettes:Vec<(String,Program)>,#[serde(default,skip_serializing_if="Vec::is_empty")]pub presets:Vec<Preset>,pub pixels:Pixels,
     #[serde(default,skip_serializing_if="Vec::is_empty")]pub layouts:Vec<Layout2D>,
     #[serde(default,skip_serializing_if="Vec::is_empty")]pub favorites:Vec<FavoriteItem>,
+    #[serde(default,skip_serializing_if="Vec::is_empty")]pub media_slots:Vec<MediaShowSlot>,
+    #[serde(default,skip_serializing_if="Option::is_none")]pub active_media_slot:Option<u32>,
     pub bpm:f32,pub fps:u32,pub master:f32,pub exclusive:bool,pub next_id:u32,pub tracks:Vec<String>,
 }
-impl Default for Show{fn default()->Self{Self{version:1,name:"Untitled show".into(),music:None,midi:vec![],osc:vec![],stage:Stage::default(),profiles:profiles(),fixtures:vec![],scenes:vec![],cues:vec![],on_air:vec![],programmer:Looks::new(),groups:vec![],pages:vec!["Main".into()],palettes:vec![],presets:vec![],pixels:Pixels::default(),layouts:vec![],favorites:vec![],bpm:120.,fps:30,master:1.,exclusive:false,next_id:1,tracks:vec!["Main".into()]}}}
+impl Default for Show{fn default()->Self{Self{version:1,name:"Untitled show".into(),music:None,midi:vec![],osc:vec![],stage:Stage::default(),profiles:profiles(),fixtures:vec![],scenes:vec![],cues:vec![],on_air:vec![],programmer:Looks::new(),groups:vec![],pages:vec!["Main".into()],palettes:vec![],presets:vec![],pixels:Pixels::default(),layouts:vec![],favorites:vec![],media_slots:vec![],active_media_slot:None,bpm:120.,fps:30,master:1.,exclusive:false,next_id:1,tracks:vec!["Main".into()]}}}
 impl Show{
     pub fn id(&mut self)->u32{let n=self.next_id;self.next_id+=1;n}
     /// Gives every group a unique stable id. Older files have none.
@@ -1293,6 +1453,12 @@ impl Show{
     /// Older "Group master" mappings stored the group's position; bind them to that group's id once.
     pub fn migrate_midi_groups(&mut self){
         for m in &mut self.midi{if m.target=="Group master"&&m.group==0{if let Some(g)=self.groups.get(m.scene as usize){m.group=g.id;}}}
+    }
+    pub fn color_fade(&self,id:u32,t:f32)->f32{
+        if t>0. && t<1. && self.fixture(id).and_then(|f|self.profiles.get(f.profile)).is_some_and(Profile::wheel_only){
+            // Start the wheel directly to the final slot, never through a chain of RGB targets.
+            1.
+        }else{t}
     }
     pub fn fixture(&self,id:u32)->Option<&Fixture>{self.fixtures.iter().find(|f|f.id==id)}
     /// The single pyro/laser classification used by the lock (DMX, preview and triggers).
@@ -1334,6 +1500,7 @@ impl Show{
             if let Some(pr)=self.preset(pid).and_then(|pr|pr.looks.get(&fixture_id).or(pr.universal.as_ref())){
                 p.animation=pr.animation;p.gobo=pr.gobo;p.gobo_rot=pr.gobo_rot;p.prism=pr.prism;p.prism_rot=pr.prism_rot;
                 p.prism_rays=pr.prism_rays;p.prism_spread=pr.prism_spread;p.prism_angle=pr.prism_angle;
+                p.prism_sync=pr.prism_sync;
                 p.frost=pr.frost;p.zoom=pr.zoom;p.focus=pr.focus;p.iris=pr.iris;p.shutter_blades=pr.shutter_blades;p.shutter_rot=pr.shutter_rot;
             }
         }
@@ -1413,7 +1580,13 @@ impl Show{
         ordered.sort_by_key(|&(i,prio,_)|(prio,i));
         for (_,_,sid) in ordered{if let Some(s)=self.scene(sid){
             let (start,first_beat)=starts.get(&sid).copied().unwrap_or_default();
-            let chase=s.chase.blend(time-start,beat-first_beat).map(|(a,b,t)|crate::playback::faded(a,b,t));
+            let chase=s.chase.blend(time-start,beat-first_beat).map(|(a,b,t)|{
+                let mut looks=crate::playback::faded(a,b,t);
+                for (&id,p) in &mut looks{
+                    if self.color_fade(id,t)>t {if let Some(end)=b.get(&id){p.rgb=end.rgb;}}
+                }
+                looks
+            });
             for (&id,&raw_look) in chase.as_ref().unwrap_or(&s.looks){
                 let look=self.resolve_presets(id,raw_look);
                 let scaled=Program{dim:look.dim*s.level,..look};
@@ -1544,7 +1717,7 @@ pub fn direction(f:&Fixture,p:Program)->V{
     let a=pan.to_radians();let b=tilt.to_radians();
     v(a.sin()*b.sin(),-b.cos(),a.cos()*b.sin()).rotate(f.rot).unit()
 }
-fn merge_masked(base:Program,overlay:Program,htp_dim:bool)->Program{
+pub(crate) fn merge_masked(base:Program,overlay:Program,htp_dim:bool)->Program{
     if overlay.active_mask==attr_mask::ALL{
         return if htp_dim{Program{dim:base.dim.max(overlay.dim),..overlay}}else{overlay};
     }
@@ -1567,11 +1740,12 @@ fn merge_masked(base:Program,overlay:Program,htp_dim:bool)->Program{
         out.zoom=overlay.zoom;out.focus=overlay.focus;out.frost=overlay.frost;out.iris=overlay.iris;
         out.prism=overlay.prism;out.prism_rot=overlay.prism_rot;out.prism_rays=overlay.prism_rays;
         out.prism_spread=overlay.prism_spread;out.prism_angle=overlay.prism_angle;
+        out.prism_sync=overlay.prism_sync;
         out.shutter_blades=overlay.shutter_blades;out.shutter_rot=overlay.shutter_rot;out.preset_beam=overlay.preset_beam;
     }
     if overlay.has_attr(attr_mask::FX){
         out.wave_attr=overlay.wave_attr;out.fx=overlay.fx;out.beats=overlay.beats;out.size=overlay.size;out.spread=overlay.spread;
-        out.fx_slot=overlay.fx_slot;out.tilt_saw=overlay.tilt_saw;out.matricks=overlay.matricks;
+        out.fx_slot=overlay.fx_slot;out.tilt_saw=overlay.tilt_saw;out.flyout=overlay.flyout;out.matricks=overlay.matricks;
         out.fx_angle=overlay.fx_angle;out.aperture_min=overlay.aperture_min;out.aperture_cycles=overlay.aperture_cycles;out.pixel_bar_mode=overlay.pixel_bar_mode;
         out.fx_spread_mode=overlay.fx_spread_mode;out.fx_dir=overlay.fx_dir;
         out.fx_phase_from=overlay.fx_phase_from;out.fx_phase_to=overlay.fx_phase_to;
@@ -1807,7 +1981,7 @@ pub fn evaluate(mut p:Program,slot:usize,count:usize,beats:f32,show:&Show,fixtur
                 8=>{let g=pulse_gate(f,chase_w,smooth);p.dim*=1.-s+s*g;}
                 9=>p.dim*=1.-s+s*(0.5+0.5*wave),10=>p.dim*=1.-s+s*(1.-f).powi(3),
                 11=>{let g=pulse_gate(f,strobe_w,smooth);p.dim*=g;}
-                12..=15=>p.rgb=show.pixels.sample(p.fx-12,fixture.pos.x/show.stage.width+0.5,fixture.pos.z/show.stage.depth+0.5,beats),
+                12..=15=>p.rgb=show.pixels.sample_colors(p.fx-12,fixture.pos.x/show.stage.width+0.5,fixture.pos.z/show.stage.depth+0.5,beats,p.color_secondary.map_or(show.pixels.colors,|color|[p.rgb,color])),
                 25=>apply_four_colors_strobe(&mut p,f),
                 _=>{}
             }
@@ -1828,7 +2002,7 @@ pub fn evaluate(mut p:Program,slot:usize,count:usize,beats:f32,show:&Show,fixtur
                 8=>{let g=pulse_gate(f,chase_w,smooth);p.dim*=1.-s+s*g;}
                 9=>p.dim*=1.-s+s*(0.5+0.5*phase.cos()),10=>p.dim*=1.-s+s*(1.-f).powi(3),
                 11=>{let g=pulse_gate(f,strobe_w,smooth);p.dim*=g;}
-                12..=15=>p.rgb=show.pixels.sample(p.fx-12,fixture.pos.x/show.stage.width+0.5,fixture.pos.z/show.stage.depth+0.5,beats),
+                12..=15=>p.rgb=show.pixels.sample_colors(p.fx-12,fixture.pos.x/show.stage.width+0.5,fixture.pos.z/show.stage.depth+0.5,beats,p.color_secondary.map_or(show.pixels.colors,|color|[p.rgb,color])),
                 25=>apply_four_colors_strobe(&mut p,f),
                 _=>{}
             }
@@ -1839,6 +2013,8 @@ pub fn evaluate(mut p:Program,slot:usize,count:usize,beats:f32,show:&Show,fixtur
         let range=show.profiles[fixture.profile].tilt;
         p.tilt=(p.tilt+(2.*phase-1.)*saw.size*range*32768./65535.).clamp(-range/2.,range/2.);
     }
+    if let Some(fly)=p.flyout{fly.apply(&mut p,beats,show,fixture);}
+    if let Some(sync)=p.prism_sync {sync.apply(&mut p,beats,show,fixture);}
     p
 }
 pub fn tc(seconds:f32,fps:u32)->String{let frames=(seconds.max(0.)*fps as f32+0.000001).floor() as u32;let s=frames/fps.max(1);

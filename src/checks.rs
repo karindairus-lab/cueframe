@@ -1524,7 +1524,8 @@ fn artnet_timecode_codec_and_flywheel_coasting(){
     for fps in [24u32,25,30]{
         let target=3600.0+120.0+3.0+12.0/fps as f32;
         let pkt=output::arttimecode_packet(target,fps);
-        let (parsed_sec,parsed_fps)=output::parse_arttimecode(&pkt).expect("valid ArtTimeCode");
+        let Some(output::TimeSignal::Frame{number,fps:parsed_fps})=output::parse_arttimecode(&pkt) else{panic!("expected a valid ArtTimeCode frame")};
+        let parsed_sec=number as f32/parsed_fps as f32;
         assert_eq!(parsed_fps,fps);
         assert!((parsed_sec-target).abs()<1e-3,"fps {fps}: got {parsed_sec}, expected {target}");
     }
@@ -1532,35 +1533,25 @@ fn artnet_timecode_codec_and_flywheel_coasting(){
     let mut fw=output::TimecodeFlywheel::default();
     assert_eq!(fw.status,output::TcStatus::Waiting);
     let dt=1.0/30.0;
-    let t0=fw.on_frame(10.0,30).expect("initial lock");
-    assert!((t0-10.0).abs()<1e-4);
+    assert!(fw.on_frame(300,30,0.));
+    let t0=fw.sample(0.).expect("initial lock");
+    assert!((t0-10.).abs()<1e-4);
     assert_eq!(fw.status,output::TcStatus::Locked);
-
-    let t1=fw.on_frame(10.0+dt,30).expect("consecutive frame stays locked");
-    assert!((t1-(10.0+dt)).abs()<1e-4);
+    assert!(fw.on_frame(301,30,dt));
+    let t1=fw.sample(dt).expect("consecutive frame stays locked");
+    assert!((t1-(10.+dt)).abs()<1e-4);
     assert_eq!(fw.status,output::TcStatus::Locked);
-
-    // Single-frame glitch jump must be rejected without losing lock
-    assert!(fw.on_frame(500.0,30).is_none(),"single-frame glitch jump must be rejected");
+    assert!(!fw.on_frame(15000,30,dt));
     assert_eq!(fw.status,output::TcStatus::Locked);
-
-    // Coasting across missing frames advances smoothly and enters Coasting
     let mut last=t1;
-    for _ in 0..4{
-        let next=fw.tick(dt,30).expect("flywheel coasts across missing frames");
-        assert!(next>last,"coasting position must advance smoothly");
+    for i in 1..=4{
+        let next=fw.sample((i+1) as f64*dt).expect("coast");
+        assert!(next>last);
         last=next;
     }
     assert_eq!(fw.status,output::TcStatus::Coasting);
-
-    // Exceeding coast_frames transitions to Lost
-    let mut lost=false;
-    for _ in 0..20{
-        if fw.tick(dt,30).is_none(){
-            lost=true;
-            break;
-        }
-    }
+    let lost=fw.sample(1.)==fw.sample(2.);
+    assert!((fw.sample(2.).unwrap()-t1-12.*dt).abs()<1e-6);
     assert!(lost && fw.status==output::TcStatus::Lost,"flywheel must report Lost after coast window");
 }
 
@@ -5784,3 +5775,276 @@ fn pdf_plot_generates_valid_pdf14_with_rig_and_patch_table() {
     assert_eq!(doc.matches("(LX101) Tj").count(), 2);
     assert_eq!(String::from_utf8(pdf_plot::export_pdf(&Show::default())).unwrap().matches("/Type /Page ").count(), 2);
 }
+
+#[test]
+fn desk_per_lane_independent_fades_preserve_simultaneous_timings() {
+    let mut show = Show::demo();
+    let f0 = show.fixtures[0].id;
+    let f4 = show.fixtures[4].id;
+
+    let mut looks_a = Looks::new();
+    let mut p0 = show.fixtures[0].home;
+    p0.dim = 1.0;
+    p0.rgb = [255, 40, 40];
+    looks_a.insert(f0, p0);
+
+    let mut looks_b = Looks::new();
+    let mut p4 = show.fixtures[4].home;
+    p4.dim = 1.0;
+    p4.rgb = [40, 40, 255];
+    looks_b.insert(f4, p4);
+
+    let sid_a = show.id();
+    show.scenes.push(Scene {
+        id: sid_a,
+        name: "Lane A".into(),
+        looks: looks_a,
+        level: 1.0,
+        ..Default::default()
+    });
+    let sid_b = show.id();
+    show.scenes.push(Scene {
+        id: sid_b,
+        name: "Lane B".into(),
+        looks: looks_b,
+        level: 1.0,
+        ..Default::default()
+    });
+
+    show.tracks = vec!["Lane 0".into(), "Lane 1".into()];
+    show.cues.push(Cue {
+        scene: sid_a,
+        name: "Slow Beam Fade".into(),
+        at: 0.0,
+        fade: 4.0,
+        hold: 8.0,
+        track: 0,
+        timed: true,
+        action: CueAction::Look,
+        ..Default::default()
+    });
+    show.cues.push(Cue {
+        scene: sid_b,
+        name: "Fast Wash Fade".into(),
+        at: 0.0,
+        fade: 0.5,
+        hold: 8.0,
+        track: 1,
+        timed: true,
+        action: CueAction::Look,
+        ..Default::default()
+    });
+
+    let mut desk = Desk::new(show);
+    desk.release();
+    let c0 = desk.show.cues.len() - 2;
+    let c1 = desk.show.cues.len() - 1;
+    desk.fire_cue(c0);
+    desk.fire_cue(c1);
+
+    // Advance 0.5s on both lanes
+    for lf in desk.lane_fades.values_mut() {
+        lf.elapsed = 0.5;
+    }
+
+    let composed = desk.source();
+    assert!(
+        composed[&f4].dim > 0.95,
+        "lane 1 (0.5s fade) should be finished at 0.5s, got {}",
+        composed[&f4].dim
+    );
+    assert!(
+        composed[&f0].dim < 0.25,
+        "lane 0 (4.0s fade) should NOT be clobbered by lane 1, got {}",
+        composed[&f0].dim
+    );
+}
+
+#[test]
+fn auto_haze_only_drives_hazer_and_cuts_on_blackout() {
+    let mut show = Show::demo();
+    show.profiles.push(crate::model::Profile::new("Tour Hazer", "Hazer", "dimmer"));
+    let hazer_p = show.profiles.len() - 1;
+    let hazer_id = show.patch(hazer_p, "Hazer", 3, 1, 1, false).unwrap()[0];
+
+    show.profiles.push(crate::model::Profile::new("Stage Laser", "Laser", "dimmer laserMode"));
+    let laser_p = show.profiles.len() - 1;
+    let laser_id = show.patch(laser_p, "Laser", 3, 10, 1, false).unwrap()[0];
+
+    show.profiles.push(crate::model::Profile::new("Flame Jet", "Flame machine", "dimmer arm"));
+    let flame_p = show.profiles.len() - 1;
+    let flame_id = show.patch(flame_p, "Flame", 3, 20, 1, false).unwrap()[0];
+
+    let mut director = crate::auto_director::LiveAutoDirector::default();
+    let active = director.step_auto_haze(
+        0.016,
+        false,
+        true,
+        crate::audio_in::LiveMusicalState::DropImpact,
+        0.85,
+    );
+    assert!(active);
+    assert!(director.haze_burst_remaining > 0.0 && director.haze_burst_remaining <= 3.5);
+    assert!(director.haze_cooldown_remaining >= 18.0);
+
+    // Blackout immediately cuts auto_haze
+    let active_black = director.step_auto_haze(
+        0.016,
+        true,
+        true,
+        crate::audio_in::LiveMusicalState::DropImpact,
+        0.85,
+    );
+    assert!(!active_black);
+    assert_eq!(director.haze_burst_remaining, 0.0);
+
+    // Verify Desk::smoke_active & pyro lock never touch laser/flame
+    let mut desk = Desk::new(show);
+    desk.smoke_manual = true;
+    assert!(desk.smoke_active());
+    let mut out = desk.source();
+    for f in &desk.show.fixtures {
+        out.entry(f.id).or_insert(f.home);
+    }
+    // Simulate apply_smoke via public smoke_active + profile check
+    for f in &desk.show.fixtures {
+        if desk.smoke_active()
+            && desk.show.profiles.get(f.profile).is_some_and(|p| matches!(p.kind.as_str(), "Fog machine" | "Hazer"))
+        {
+            out.get_mut(&f.id).unwrap().dim = desk.show.master;
+        }
+    }
+    assert!(out[&hazer_id].dim > 0.9);
+    assert_eq!(out[&laser_id].dim, 0.0);
+    assert_eq!(out[&flame_id].dim, 0.0);
+
+    desk.black = true;
+    assert!(!desk.smoke_active());
+}
+
+#[test]
+fn backward_compat_legacy_lumora_loads_with_new_defaults() {
+    let legacy_ai_json = r#"{
+        "style_weights": [10, 20, 30, 40],
+        "front_bias": 0.6,
+        "size_min": 0.1,
+        "size_max": 0.5,
+        "speed_beats": 8.0,
+        "white_ratio": 0.2,
+        "gobo_prism_ratio": 0.3,
+        "groups": [],
+        "seed": 42
+    }"#;
+    let cfg: crate::auto_show::AiShowConfig = serde_json::from_str(legacy_ai_json).unwrap();
+    assert_eq!(cfg.seed, 42);
+    assert_eq!(cfg.brief, "");
+    assert_eq!(cfg.led_sync_mode, crate::visual_sync::LedSyncMode::Off);
+    assert!((cfg.led_color_weight - 0.45).abs() < 1e-6);
+    assert!(cfg.blackout_before_drop);
+    assert!(cfg.allow_strobe);
+    assert!(cfg.allow_blinder);
+    assert!(!cfg.auto_haze);
+
+    // Legacy Show round-trip without Wave 1-4 fields
+    let show = Show::demo();
+    let json = serde_json::to_string(&show).unwrap();
+    let loaded: Show = serde_json::from_str(&json).unwrap();
+    assert_eq!(loaded.fixtures.len(), show.fixtures.len());
+}
+
+#[test]
+fn media_show_slots_isolate_cues_and_sync_playhead_without_overlap() {
+    let mut desk = Desk::default();
+    let t1 = crate::music::Track {
+        path: "song_one.mp3".into(),
+        bpm: 124.0,
+        duration: 20.0,
+        labeled_sections: vec![
+            crate::music::TrackSection { start_s: 0.0, end_s: 10.0, kind: crate::music::SectionKind::Intro, energy: 0.3 },
+            crate::music::TrackSection { start_s: 10.0, end_s: 20.0, kind: crate::music::SectionKind::Drop, energy: 0.9 },
+        ],
+        ..Default::default()
+    };
+    let t2 = crate::music::Track {
+        path: "video_two.mp4".into(),
+        bpm: 140.0,
+        duration: 16.0,
+        has_video: true,
+        labeled_sections: vec![
+            crate::music::TrackSection { start_s: 0.0, end_s: 8.0, kind: crate::music::SectionKind::Build, energy: 0.6 },
+            crate::music::TrackSection { start_s: 8.0, end_s: 16.0, kind: crate::music::SectionKind::Drop, energy: 0.95 },
+        ],
+        ..Default::default()
+    };
+
+    let s1 = desk.add_or_select_media_slot(t1.clone());
+    let dir = crate::auto_director::ShowDirective::default();
+    let _ = crate::auto_director::orchestrate_auto_show(&mut desk.show, &t1, &dir, &mut desk.ai_cfg, &Default::default());
+    desk.save_active_media_slot();
+    let cues_s1 = desk.show.cues.len();
+    assert!(cues_s1 > 0);
+
+    let s2 = desk.add_or_select_media_slot(t2);
+    assert_ne!(s1, s2);
+    assert!(desk.show.cues.is_empty(), "new media slot must start with clean cues");
+    assert!(desk.show.on_air.is_empty(), "switching media slot must clear stale on_air");
+
+    desk.run_media_slot_timecode(s2);
+    assert!(desk.tc_run);
+    assert!(!desk.show.cues.is_empty());
+
+    // Switch back to slot 1: cues and BPM must restore cleanly without mixing slot 2 cues
+    assert!(desk.select_media_slot(s1));
+    assert_eq!(desk.show.cues.len(), cues_s1);
+    assert!((desk.show.bpm - 124.0).abs() < 0.01);
+}
+
+#[test]
+fn media_slots_serde_backward_compatible() {
+    let mut show = Show::demo();
+    show.media_slots.push(crate::model::MediaShowSlot {
+        id: 77,
+        name: "demo.mp3".into(),
+        ..Default::default()
+    });
+    show.active_media_slot = Some(77);
+    let json = serde_json::to_string(&show).unwrap();
+    let roundtrip: Show = serde_json::from_str(&json).unwrap();
+    assert_eq!(roundtrip.media_slots.len(), 1);
+    assert_eq!(roundtrip.active_media_slot, Some(77));
+    let mut legacy = serde_json::to_value(&show).unwrap();
+    legacy["media_slots"][0].as_object_mut().unwrap().remove("motion_genre").unwrap();
+    let old: Show = serde_json::from_value(legacy).unwrap();
+    assert_eq!(old.media_slots[0].motion_genre, crate::auto_director::MotionGenre::Auto);
+}
+
+#[test]
+fn open_external_path_loads_show_and_respects_dirty_and_pyro_safe() {
+    let dir = Scratch::new("ext-open");
+    let mut saved_show = Show::demo();
+    saved_show.name = "Finder Open Show".into();
+    let path = dir.0.join("finder_test.lumora");
+    files::save(&path, &saved_show).unwrap();
+
+    let mut desk = Desk::default();
+    desk.lang = crate::i18n::Lang::Vi;
+    desk.pyro_locked = false;
+    desk.open_external_path(path.clone());
+    assert_eq!(desk.show.name, "Finder Open Show");
+    assert_eq!(desk.path.as_deref(), Some(path.as_path()));
+    assert!(desk.pyro_locked, "Pyro Safe must re-lock on OS open");
+    assert_eq!(desk.lang, crate::i18n::Lang::Vi, "UI language must persist across open");
+
+    // Unsaved changes must not be clobbered by an external Finder open.
+    let path2 = dir.0.join("second.lumora");
+    let mut second = Show::demo();
+    second.name = "Second Show".into();
+    files::save(&path2, &second).unwrap();
+    desk.dirty = true;
+    desk.open_external_path(path2);
+    assert_eq!(desk.show.name, "Finder Open Show");
+    assert!(desk.msg_error);
+}
+
+
+

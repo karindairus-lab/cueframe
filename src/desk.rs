@@ -1,3 +1,8 @@
+mod timecode;
+mod versions;
+mod media;
+mod follow;
+pub(crate) use follow::ClockSource;
 use crate::{files,mode::{Mode,Screen},model::*,output::{self,Frames,Output},render::{self,Camera}};
 use eframe::egui::*;
 use std::{collections::{BTreeMap,BTreeSet,VecDeque},path::{Path,PathBuf}};
@@ -75,7 +80,27 @@ fn eval_fx_trigger(t:&FxTrigger,beat:f32)->Option<(bool,f32)>{
     let env=(u/0.12).min(1.).min(((1.-u)/0.22).min(1.));
     Some((false,env))
 }
+#[derive(Clone,Debug,Default)]
+pub(crate) struct LaneFade{
+    pub ease:bool,
+    wheel_dark: Vec<(u32,f32)>,
+    pub from:Looks,
+    pub elapsed:f32,
+    pub delay:f32,
+    pub len:f32,
+    pub out_len:f32,
+    pub pos_len:f32,
+    pub col_len:f32,
+    pub beam_len:f32,
+    pub fixtures:BTreeSet<u32>,
+}
+impl LaneFade{
+    pub fn max_len(&self)->f32{self.len.max(self.out_len).max(self.pos_len).max(self.col_len).max(self.beam_len)}
+}
 pub struct Desk{
+    pub(crate) tc:timecode::Playback,
+    pub(crate) alternate:Option<versions::Version>,
+    version_job:Option<std::sync::mpsc::Receiver<Result<versions::Version,String>>>,
     pub import_notes:Vec<String>,pub import_report:bool,pub source_path:Option<PathBuf>,
     pub cue_lanes:std::collections::BTreeMap<usize,u32>,pub burst:Option<(f32,f32,usize,bool)>,pub cue_track:usize,pub only_empty:bool,pub new_track:String,
     pub scene_starts:std::collections::BTreeMap<u32,(f32,f32)>,pub draft_steps:Vec<crate::playback::Step>,
@@ -88,14 +113,14 @@ pub struct Desk{
     pub fx_quant:BeatQuant,pub fx_beats:f32,pub fx_loop:bool,pub fx_triggers:Vec<FxTrigger>,
     pub library:Option<crate::catalog::Catalog>,pub library_query:String,pub library_modes:Vec<Profile>,pub library_open:bool,pub library_kind:Option<&'static str>,pub library_channels:u32,pub library_pick:Option<usize>,pub library_mode:Option<usize>,
     pub hall_open:bool,pub hall:[f32;3],pub led_layout_open:bool,pub led_layout_replace:bool,pub stage_snap:f32,pub transform_drag:Option<(Pos2, Vec<(u32,V,V)>)>,pub cutaway:bool,
-    pub remote:Option<crate::remote::Remote>,pub midi:crate::midi::Input,pub player:crate::music::Player,pub movie_settings:[u32;3],pub movie_job:Option<std::sync::mpsc::Receiver<Result<(),String>>>,pub track_job:Option<std::sync::mpsc::Receiver<Result<crate::music::Track,String>>>,pub music_sections:bool,pub every_bars:usize,pub after_save:Option<Replace>,pub floating_inspector:bool,pub flash_saved:Option<(Vec<u32>,Looks)>,pub show:Show,pub path:Option<PathBuf>,pub dirty:bool,pub screen:Screen,pub last_screen:[Screen;4],pub tab_hold:Option<bool>,pub inspector:usize,pub prog_tab:usize,pub sel:BTreeSet<u32>,pub object:Option<u32>,
+    pub remote:Option<crate::remote::Remote>,pub midi:crate::midi::Input,pub player:crate::music::Player,pub movie_settings:[u32;3],pub movie_job:Option<std::sync::mpsc::Receiver<Result<(),String>>>,pub track_job:Option<media::Import>,pub music_sections:bool,pub every_bars:usize,pub after_save:Option<Replace>,pub floating_inspector:bool,pub flash_saved:Option<(Vec<u32>,Looks)>,pub show:Show,pub path:Option<PathBuf>,pub dirty:bool,pub screen:Screen,pub last_screen:[Screen;4],pub tab_hold:Option<bool>,pub inspector:usize,pub prog_tab:usize,pub sel:BTreeSet<u32>,pub object:Option<u32>,
     pub camera:Camera,pub grid:bool,pub beams:bool,pub labels:bool,pub tool:usize,pub big:bool,pub scene_page:usize,pub edit_scene:Option<u32>,
     pub stage_frame:Option<render::Frame>,pub tex:Option<TextureHandle>,stage_cache:render::StageCache,drawn_looks:Looks,drawn_cells:CellLooks,
     pub gpu:Option<std::sync::Arc<std::sync::Mutex<render::gpu::GpuStage>>>,pub use_gpu:bool,
     pub(crate) phases:crate::optics::Phases,pub(crate) spinning:bool,pub quality:usize,stage_key:u64,last_geometry_key:u64,last_static_key:u64,last_stage_time:f32,pub(crate) force_redraw:bool,pub(crate) render_ema_ms:f32,pub(crate) drs_level:usize,pub(crate) drs_hold:u8,pub(crate) geometry_revision:u64,pub scene_time:f32,pub beat:f32,pub time:f32,last_time:f64,
     pub black:bool,pub strobe:bool,pub playing:bool,pub tc_run:bool,pub playhead:f32,pub cue:Option<usize>,pub auto_follow:bool,
     fade_from:Looks,pub(crate) fade_elapsed:f32,pub(crate) fade_len:f32,fade_out_len:f32,fade_delay:f32,fade_pos_len:f32,fade_col_len:f32,fade_beam_len:f32,last_trigger:f32,pub selected_cue_scene:u32,pub snap:usize,
-    wheel_blackout:BTreeMap<u32,(usize,usize,f32)>,pub hold_cmd:Option<(&'static str,f32)>,pub reset_pulses:BTreeMap<(u32,usize),(u8,f32)>,
+    blind_wheel:BTreeMap<u32,(usize,usize,f32)>,wheel_blackout:BTreeMap<u32,(usize,usize,f32)>,pub hold_cmd:Option<(&'static str,f32)>,pub reset_pulses:BTreeMap<(u32,usize),(u8,f32)>,
     pub smoke_manual:bool,pub smoke_timer_on:bool,pub smoke_burst_s:f32,pub smoke_interval_s:f32,pub smoke_timer_elapsed:f32,
     pub fixture_editor:crate::fixture_editor::FixtureEditorState,
     pub patch_view_grid:bool,pub patch_grid_drag:Option<(u32,f32,bool)>,pub patch_allow_link:bool,
@@ -127,6 +152,7 @@ pub struct Desk{
     preview_events:VecDeque<output::InputEvent>,
     preview_input:Frames,
     routing:crate::dmx_decode::Routing,
+    pub(crate) external:follow::External,
     pub tc_flywheel:crate::output::TimecodeFlywheel,
     pub tc_out_artnet:bool,
     pub tc_out_mtc:bool,
@@ -172,6 +198,14 @@ pub struct Desk{
     mib_blend:BTreeMap<u32,(Program,f32)>,
     eval_target_buf:Vec<Program>,
     eval_base_buf:Vec<Program>,
+    pub(crate) lane_fades:BTreeMap<usize,LaneFade>,
+    pub rig_topo:Option<(u64,usize,crate::rig_topology::RigTopology)>,
+    pub visual_analyzer:crate::visual_sync::VisualAnalyzer,
+    pub visual_features:crate::visual_sync::VisualFrameFeatures,
+    pub auto_director:crate::auto_director::LiveAutoDirector,
+    pub track_recognizer:crate::audio_in::TrackRecognizer,
+    pub auto_setlist:crate::auto_director::SetlistManager,
+    auto_haze_active:bool,
 }
 impl Default for Desk{fn default()->Self{Self::new(Show::demo())}}
 impl Desk{
@@ -186,10 +220,27 @@ impl Desk{
     }
     pub fn new(mut show:Show)->Self{
         show.ensure_group_ids();show.migrate_midi_groups();
+        let mut ai_cfg=crate::auto_show::AiShowConfig::default();
+        if let Some(slot)=show.media_slots.iter().find(|s|Some(s.id)==show.active_media_slot){
+            Self::slot_config(&mut ai_cfg,slot);
+        }else if show.music.is_none() && show.media_slots.is_empty(){
+            ai_cfg.beam_combo=crate::auto_director::BeamCombo::Mix;
+            ai_cfg.allow_strobe=false;
+        }
+        // Bind pre-versioned favorites once, before any cue edits or media switch.
+        for i in 0..show.favorites.len(){
+            let fav=&show.favorites[i];
+            if fav.kind==FavoriteKind::Cue && fav.cue_key.is_none(){
+                let index=fav.id as usize;
+                let key=show.cues.get(index).and_then(|c|c.pin).unwrap_or_else(||show.id());
+                if let Some(c)=show.cues.get_mut(index){c.pin=Some(key);}
+                show.favorites[i].cue_key=Some(key);
+            }
+        }
         let mut camera=Camera::default();camera.fit_growth(&Stage::default(),&show.stage);
         let sel=show.fixtures.first().map(|f|BTreeSet::from([f.id])).unwrap_or_default();let sel_order:Vec<u32>=sel.iter().copied().collect();let sid=show.scenes.first().map(|s|s.id).unwrap_or(0);
         let (init_work_light,init_bloom,init_floor_gloss,init_lens_flare)=(show.stage.work_light.clamp(0.,1.),show.stage.bloom.clamp(0.,1.2),show.stage.floor_gloss.clamp(0.,1.),show.stage.lens_flare.clamp(0.,1.2));
-        Self{import_notes:vec![],import_report:false,source_path:None,cue_lanes:Default::default(),burst:None,cue_track:0,only_empty:false,new_track:String::new(),scene_starts:Default::default(),draft_steps:vec![],freeze:None,freeze_pad:false,strobe_pad:false,strobe_rate:8.,strobe_mode:0,strobe_white:false,blind:false,prog_fade:0.,speed_mult:1.,pyro_locked:true,show_dock_tab:0,prog_fade_from:Looks::new(),prog_fade_elapsed:0.,prog_fade_dur:0.,live_prog:Looks::new(),dmx_fade_from:Looks::new(),dmx_prog_fade_from:Looks::new(),freeze_dmx:Looks::new(),dmx_looks:Looks::new(),flash_live:None,fx_quant:BeatQuant::Beat,fx_beats:1.,fx_loop:false,fx_triggers:vec![],library:None,library_query:String::new(),library_modes:vec![],library_open:false,library_kind:None,library_channels:0,library_pick:None,library_mode:None,hall_open:false,hall:[20.,25.,4.],led_layout_open:false,led_layout_replace:false,stage_snap:0.05,transform_drag:None,cutaway:false,remote:None,midi:Default::default(),player:Default::default(),movie_settings:[10,25,4],movie_job:None,track_job:None,music_sections:true,every_bars:4,after_save:None,floating_inspector:false,flash_saved:None,show,path:None,dirty:false,screen:Screen::Looks,tab_hold:None,last_screen:[Screen::Stage,Screen::Looks,Screen::Perform,Screen::Output],inspector:0,prog_tab:0,sel,object:None,camera,grid:true,beams:true,labels:false,tool:0,big:false,scene_page:0,edit_scene:None,stage_frame:None,tex:None,gpu:None,use_gpu:true,stage_key:0,last_geometry_key:0,last_static_key:0,last_stage_time:-1.,force_redraw:true,render_ema_ms:8.,drs_level:0,drs_hold:0,stage_cache:Default::default(),drawn_looks:Looks::new(),drawn_cells:CellLooks::new(),phases:Default::default(),spinning:false,quality:2,geometry_revision:0,scene_time:0.,beat:0.,time:0.,last_time:-1.,black:false,strobe:false,playing:false,tc_run:false,playhead:0.,cue:None,auto_follow:true,fade_from:Looks::new(),fade_elapsed:0.,fade_len:0.,fade_out_len:0.,fade_delay:0.,fade_pos_len:0.,fade_col_len:0.,fade_beam_len:0.,last_trigger:0.,selected_cue_scene:sid,snap:0,wheel_blackout:Default::default(),hold_cmd:None,reset_pulses:Default::default(),smoke_manual:false,smoke_timer_on:false,smoke_burst_s:5.0,smoke_interval_s:180.0,smoke_timer_elapsed:0.0,fixture_editor:Default::default(),patch_view_grid:false,patch_grid_drag:None,patch_allow_link:false,live:Looks::new(),live_cells:CellLooks::new(),levels:Frames::new(),output:Output::default(),mon_u:1,mon_page:0,parked:Default::default(),park_selected:None,preset_kind:PresetKind::All,preset_name:String::new(),cmd_input:String::new(),cmd_focus:false,artnet_nodes:vec![],artnet_scan:None,usb_ports:vec![],filter:String::new(),patch_profile:0,patch_u:1,patch_a:1,patch_n:1,patch_name:"Wash".into(),floor:false,add_object:0,show_patch:false,show_objects:false,palette_name:"New palette".into(),group_name:"New group".into(),new_page:"New page".into(),new_scene:String::new(),msg:String::new(),msg_error:false,file:None,filename:String::new(),overwrite:false,confirm:None,allow_close:false,undo:VecDeque::new(),redo:vec![],grouped:false,reset_history:false,tap_times:VecDeque::new(),status_time:0.,sidebar:true,help:false,flash_held:None,selected_only:false,shift_chord:false,unlock_hold:BTreeSet::new(),cam_goal:None,work_light:init_work_light,bloom_strength:init_bloom,floor_gloss:init_floor_gloss,lens_flare:init_lens_flare,axis_lock:None,box_select:None,palette_open:false,palette_query:String::new(),palette_sel:0,palette_focus:false,stage_hover_id:None,aim_preview:None,stage_view_mode:0,layout_proj:0,layout_filter:0,layout_zoom:1.0,layout_pan:Vec2::ZERO,layout_box:None,layout_hover_id:None,sel_order,active_layout:0,layout_arrange:false,layout_show_order:true,motor_physics:true,motor_settling:false,osc:Default::default(),dmx_in:Default::default(),dmx_in_port:6454,dmx_in_sacn:false,dmx_in_frames:Frames::new(),preview_events:VecDeque::new(),preview_input:Frames::new(),routing:Default::default(),tc_flywheel:Default::default(),tc_out_artnet:false,tc_out_mtc:false,remote_subtab:0,output_subtab:0,artnet_responder:Default::default(),rdm:Default::default(),mvr_xchange:Default::default(),rdm_node_ip:"127.0.0.1".into(),rdm_universe:1,rdm_pending_write:None,rdm_edit_addr:BTreeMap::new(),rdm_edit_pers:BTreeMap::new(),live_test:LiveTestState::default(),usb_probe_msg:String::new(),osc_last_feedback:(vec![],false,-1.0,None,vec![]),tc_artnet_accum:0.0,audio_in:Default::default(),ai_cfg:Default::default(),al_ritmo:Default::default(),ai_config_open:false,al_ritmo_config_open:false,favorites_open:false,stage_popout:false,stage_popout_pin:false,stage_second_screen:false,venue_rig_open:false,venue_rig_name:String::new(),venue_rig_path:String::new(),backups_open:false,autosave_elapsed:0.,clock_seconds:0.,clock_beat:0.,clock_tc:0.,lang:crate::i18n::Lang::default(),sel_objects:BTreeSet::new(),copied_objects:vec![],rehearsal:None,physics:crate::physics::PhysicsEngine::default(),dmx_driven_preview:false,dmx_in_mode:crate::model::DmxInMode::Htp,store_active_only:false,align_mode:crate::model::AlignMode::Off,mib_blend:BTreeMap::new(),eval_target_buf:Vec::new(),eval_base_buf:Vec::new()}
+        Self{external:Default::default(),version_job:None,alternate:None,tc:Default::default(),import_notes:vec![],import_report:false,source_path:None,cue_lanes:Default::default(),burst:None,cue_track:0,only_empty:true,new_track:String::new(),scene_starts:Default::default(),draft_steps:vec![],freeze:None,freeze_pad:false,strobe_pad:false,strobe_rate:8.,strobe_mode:0,strobe_white:false,blind:false,prog_fade:0.,speed_mult:1.,pyro_locked:true,show_dock_tab:0,prog_fade_from:Looks::new(),prog_fade_elapsed:0.,prog_fade_dur:0.,live_prog:Looks::new(),dmx_fade_from:Looks::new(),dmx_prog_fade_from:Looks::new(),freeze_dmx:Looks::new(),dmx_looks:Looks::new(),flash_live:None,fx_quant:BeatQuant::Beat,fx_beats:1.,fx_loop:false,fx_triggers:vec![],library:None,library_query:String::new(),library_modes:vec![],library_open:false,library_kind:None,library_channels:0,library_pick:None,library_mode:None,hall_open:false,hall:[20.,25.,4.],led_layout_open:false,led_layout_replace:false,stage_snap:0.05,transform_drag:None,cutaway:false,remote:None,midi:Default::default(),player:Default::default(),movie_settings:[10,25,4],movie_job:None,track_job:None,music_sections:true,every_bars:4,after_save:None,floating_inspector:false,flash_saved:None,show,path:None,dirty:false,screen:Screen::Looks,tab_hold:None,last_screen:[Screen::Stage,Screen::Looks,Screen::Perform,Screen::Output],inspector:0,prog_tab:0,sel,object:None,camera,grid:true,beams:true,labels:false,tool:0,big:false,scene_page:0,edit_scene:None,stage_frame:None,tex:None,gpu:None,use_gpu:true,stage_key:0,last_geometry_key:0,last_static_key:0,last_stage_time:-1.,force_redraw:true,render_ema_ms:8.,drs_level:0,drs_hold:0,stage_cache:Default::default(),drawn_looks:Looks::new(),drawn_cells:CellLooks::new(),phases:Default::default(),spinning:false,quality:2,geometry_revision:0,scene_time:0.,beat:0.,time:0.,last_time:-1.,black:false,strobe:false,playing:false,tc_run:false,playhead:0.,cue:None,auto_follow:true,fade_from:Looks::new(),fade_elapsed:0.,fade_len:0.,fade_out_len:0.,fade_delay:0.,fade_pos_len:0.,fade_col_len:0.,fade_beam_len:0.,last_trigger:0.,selected_cue_scene:sid,snap:0,blind_wheel:Default::default(),wheel_blackout:Default::default(),hold_cmd:None,reset_pulses:Default::default(),smoke_manual:false,smoke_timer_on:false,smoke_burst_s:5.0,smoke_interval_s:180.0,smoke_timer_elapsed:0.0,fixture_editor:Default::default(),patch_view_grid:false,patch_grid_drag:None,patch_allow_link:false,live:Looks::new(),live_cells:CellLooks::new(),levels:Frames::new(),output:Output::default(),mon_u:1,mon_page:0,parked:Default::default(),park_selected:None,preset_kind:PresetKind::All,preset_name:String::new(),cmd_input:String::new(),cmd_focus:false,artnet_nodes:vec![],artnet_scan:None,usb_ports:vec![],filter:String::new(),patch_profile:0,patch_u:1,patch_a:1,patch_n:1,patch_name:"Wash".into(),floor:false,add_object:0,show_patch:false,show_objects:false,palette_name:"New palette".into(),group_name:"New group".into(),new_page:"New page".into(),new_scene:String::new(),msg:String::new(),msg_error:false,file:None,filename:String::new(),overwrite:false,confirm:None,allow_close:false,undo:VecDeque::new(),redo:vec![],grouped:false,reset_history:false,tap_times:VecDeque::new(),status_time:0.,sidebar:true,help:false,flash_held:None,selected_only:false,shift_chord:false,unlock_hold:BTreeSet::new(),cam_goal:None,work_light:init_work_light,bloom_strength:init_bloom,floor_gloss:init_floor_gloss,lens_flare:init_lens_flare,axis_lock:None,box_select:None,palette_open:false,palette_query:String::new(),palette_sel:0,palette_focus:false,stage_hover_id:None,aim_preview:None,stage_view_mode:0,layout_proj:0,layout_filter:0,layout_zoom:1.0,layout_pan:Vec2::ZERO,layout_box:None,layout_hover_id:None,sel_order,active_layout:0,layout_arrange:false,layout_show_order:true,motor_physics:true,motor_settling:false,osc:Default::default(),dmx_in:Default::default(),dmx_in_port:6454,dmx_in_sacn:false,dmx_in_frames:Frames::new(),preview_events:VecDeque::new(),preview_input:Frames::new(),routing:Default::default(),tc_flywheel:Default::default(),tc_out_artnet:false,tc_out_mtc:false,remote_subtab:0,output_subtab:0,artnet_responder:Default::default(),rdm:Default::default(),mvr_xchange:Default::default(),rdm_node_ip:"127.0.0.1".into(),rdm_universe:1,rdm_pending_write:None,rdm_edit_addr:BTreeMap::new(),rdm_edit_pers:BTreeMap::new(),live_test:LiveTestState::default(),usb_probe_msg:String::new(),osc_last_feedback:(vec![],false,-1.0,None,vec![]),tc_artnet_accum:0.0,audio_in:Default::default(),ai_cfg,al_ritmo:Default::default(),ai_config_open:false,al_ritmo_config_open:false,favorites_open:false,stage_popout:false,stage_popout_pin:false,stage_second_screen:false,venue_rig_open:false,venue_rig_name:String::new(),venue_rig_path:String::new(),backups_open:false,autosave_elapsed:0.,clock_seconds:0.,clock_beat:0.,clock_tc:0.,lang:crate::i18n::Lang::default(),sel_objects:BTreeSet::new(),copied_objects:vec![],rehearsal:None,physics:crate::physics::PhysicsEngine::default(),dmx_driven_preview:false,dmx_in_mode:crate::model::DmxInMode::Htp,store_active_only:false,align_mode:crate::model::AlignMode::Off,mib_blend:BTreeMap::new(),eval_target_buf:Vec::new(),eval_base_buf:Vec::new(),lane_fades:BTreeMap::new(),rig_topo:None,visual_analyzer:Default::default(),visual_features:Default::default(),auto_director:Default::default(),track_recognizer:Default::default(),auto_setlist:Default::default(),auto_haze_active:false}
     }
     pub fn init_gpu(&mut self,gl:std::sync::Arc<eframe::glow::Context>){
         if let Ok(stage)=render::gpu::GpuStage::new(gl){
@@ -203,7 +254,7 @@ impl Desk{
         let mut hasher=DefaultHasher::new();(self.cutaway,self.geometry_revision).hash(&mut hasher);
         let static_key=hasher.finish();
         let owned_preview;
-        let preview=if !self.live.is_empty(){
+        let preview=if let Some(frame)=self.tc.preview.as_ref().filter(|_|!self.black){&frame.looks}else if !self.live.is_empty(){
             &self.live
         }else{
             owned_preview=self.preview_looks();
@@ -487,6 +538,7 @@ impl Desk{
         if on{
             self.blind=true;
             self.live_prog=self.show.programmer.clone();
+            self.blind_wheel.clone_from(&self.wheel_blackout);
             self.dmx_fade_from.clone_from(&self.fade_from);
             self.dmx_prog_fade_from.clone_from(&self.prog_fade_from);
             if self.dmx_looks.is_empty(){self.dmx_looks.clone_from(&self.live);}
@@ -507,6 +559,7 @@ impl Desk{
         }else{
             self.prog_fade_from.clone_from(&self.dmx_prog_fade_from);
         }
+        self.blind_wheel.clear();
         self.fade_from=std::mem::take(&mut self.dmx_fade_from);
         // Under a held freeze, the frozen output stays the DMX look until the freeze is released.
         if let Some((_,_,frozen))=&mut self.freeze{frozen.clone_from(&self.freeze_dmx);}
@@ -844,7 +897,7 @@ impl Desk{
                 let sid=sc.id;
                 let name=sc.name.clone();
                 let fade=sc.fade;
-                let at=if self.playhead>0.01{self.playhead}else{self.show.cues.iter().map(|c|c.at+c.hold.max(c.fade)).fold(0.,f32::max)};
+                let at=if self.playhead>0.01{self.playhead}else{self.show.cues.iter().map(Cue::end_time).fold(0.,f32::max)};
                 self.show.cues.push(Cue{scene:sid,name,at:snap(at,self.show.bpm,self.snap),fade,hold:5.,follow:false,track:self.cue_track,timed:true,action:CueAction::Look,..Default::default()});
                 self.cue=Some(self.show.cues.len()-1);
                 self.notify(format!("Recorded look and added Cue {}.",self.show.cues.len()),false);
@@ -856,15 +909,15 @@ impl Desk{
         let Some(i)=self.cue else{self.notify("Fire or select a cue first.",true);return};
         if let Some(mut c)=self.show.cues.get(i).cloned(){
             c.at+=c.hold.max(c.fade).max(1.0);
-            c.name+=" copy";
+            c.name+=" copy";c.pin=None;c.generated=Some(false);
             self.show.cues.insert(i+1,c);
             self.cue=Some(i+1);
             self.notify(format!("Duplicated Cue {}.",i+1),false);
         }
     }
     pub fn toggle_cue_playback(&mut self){
-        if self.show.music.is_some()||self.show.cues.iter().any(|c|c.timed){
-            self.tc_run=!self.tc_run;self.playing=false;
+        if self.external.follow||self.show.music.is_some()||self.show.cues.iter().any(|c|c.timed){
+            if self.transport_running(){self.pause_timecode()}else{self.play_timecode(false)}
         }else{
             self.playing=!self.playing;self.tc_run=false;
             if self.playing&&self.cue.is_none(){self.fire_cue(0);}
@@ -917,6 +970,12 @@ impl Desk{
             let mut p=self.base(id);
             p.fx=0;
             p.tilt_saw=None;
+            p.flyout=None;
+            if p.prism_sync.is_some(){
+                if let Some(f)=self.show.fixture(id){p.pause_prism(&self.show.profiles[f.profile]);}
+                p.prism_angle=self.live.get(&id).and_then(|l|l.prism_angle).or(Some(0.));
+                p.prism_sync=None;
+            }
             if self.store_active_only{p.active_mask|=attr_mask::FX;}
             self.show.programmer.insert(id,p);
         }
@@ -1105,23 +1164,57 @@ impl Desk{
     /// What DMX is built from: the same as source() unless Blind keeps the live programmer apart.
     pub fn dmx_source(&self)->Looks{if self.blind{self.compose(&self.live_prog,&self.dmx_fade_from,&self.dmx_prog_fade_from,0.)}else{self.source()}}
     fn compose(&self,programmer:&Looks,fade_from:&Looks,prog_fade_from:&Looks,back:f32)->Looks{
-        let mut p=self.show.resolved_scenes_only(&self.show.on_air,self.time-back,self.beat-back*self.show.bpm*self.speed()/60.,&self.scene_starts);
+        let back=if self.tc.active && !self.tc_run{0.}else{back};
+        let (time,beat)=self.scene_clock(back);
+        let mut p=self.show.resolved_scenes_only(&self.show.on_air,time,beat,&self.scene_starts);
+        if self.tc.active && self.flash_held.is_none(){
+            for (&id,&off) in &self.tc.dark{p.insert(id,off);}
+        }
         for (&id,&l) in programmer{p.insert(id,self.show.resolve_presets(id,l));}
-        let max_len=self.fade_len.max(self.fade_out_len).max(self.fade_pos_len).max(self.fade_col_len).max(self.fade_beam_len);
-        if max_len>0.||self.fade_delay>0.{
-            let dt=self.fade_elapsed-back-self.fade_delay;
-            if dt<max_len{
-                let prog=|len:f32|if len<=0.{if dt>=0.{1.}else{0.}}else{(dt/len).clamp(0.,1.)};
-                let (dim_in_t,dim_out_t,pos_t,col_t,beam_t)=(prog(self.fade_len),prog(self.fade_out_len),prog(self.fade_pos_len),prog(self.fade_col_len),prog(self.fade_beam_len));
-                for (id,l) in &mut p{if let Some(a)=fade_from.get(id){*l=a.blend_split_beam(*l,dim_in_t,dim_out_t,pos_t,col_t,beam_t);}}
+        if self.tc.active && self.flash_held.is_some(){return p;}
+        if (self.tc.active && !self.lane_fades.is_empty()) || (self.lane_fades.len()>1 && !self.blind){
+            for lf in self.lane_fades.values(){
+                let dt=lf.elapsed-back-lf.delay;
+                let max_len=lf.max_len();
+                if max_len>0.||lf.delay>0.{
+                    if dt<max_len{
+                        let prog=|len:f32|if len<=0.{if dt>=0.{1.}else{0.}}else{(dt/len).clamp(0.,1.)};
+                        let (dim_in_t,dim_out_t,pos_t,col_t,beam_t)=(prog(lf.len),prog(lf.out_len),prog(lf.pos_len),prog(lf.col_len),prog(lf.beam_len));
+                        let pos_t=if lf.ease{crate::playback::smooth(pos_t)}else{pos_t};
+                        for id in &lf.fixtures{
+                            if self.tc.active && programmer.contains_key(id){continue;}
+                            if let (Some(l),Some(a))=(p.get_mut(id),lf.from.get(id)){
+                                *l=a.blend_split_beam(*l,dim_in_t,dim_out_t,pos_t,if self.tc.active{self.show.color_fade(*id,col_t)}else{col_t},beam_t);
+                            }
+                        }
+                    }
+                }
+                for &(id,until) in &lf.wheel_dark{
+                    if dt>=0. && dt<until && !programmer.contains_key(&id){
+                        if let Some(l)=p.get_mut(&id){l.dim=0.;l.strobe=0.;}
+                    }
+                }
+            }
+        }else{
+            let max_len=self.fade_len.max(self.fade_out_len).max(self.fade_pos_len).max(self.fade_col_len).max(self.fade_beam_len);
+            if max_len>0.||self.fade_delay>0.{
+                let dt=self.fade_elapsed-back-self.fade_delay;
+                if dt<max_len{
+                    let prog=|len:f32|if len<=0.{if dt>=0.{1.}else{0.}}else{(dt/len).clamp(0.,1.)};
+                    let (dim_in_t,dim_out_t,pos_t,col_t,beam_t)=(prog(self.fade_len),prog(self.fade_out_len),prog(self.fade_pos_len),prog(self.fade_col_len),prog(self.fade_beam_len));
+                    for (id,l) in &mut p{if self.tc.active && programmer.contains_key(id){continue;}if let Some(a)=fade_from.get(id){*l=a.blend_split_beam(*l,dim_in_t,dim_out_t,pos_t,if self.tc.active{self.show.color_fade(*id,col_t)}else{col_t},beam_t);}}
+                }
             }
         }
         if self.prog_fade_dur>0. && self.prog_fade_elapsed-back<self.prog_fade_dur{
             let t=crate::playback::smooth(((self.prog_fade_elapsed-back)/self.prog_fade_dur).clamp(0.,1.));
-            for (id,l) in &mut p{if let Some(a)=prog_fade_from.get(id){*l=a.blend(*l,t);}}
+            for (id,l) in &mut p{if let Some(a)=prog_fade_from.get(id){*l=a.blend_parts(*l,t,t,if self.tc.active{self.show.color_fade(*id,t)}else{t});}}
         }
-        // Smooth Move-In-Black: pre-position dark fixtures toward the next cue over next_cue.mib_fade seconds.
-        if let Some(next_cue)=self.cue.and_then(|i|self.show.cues.get(i+1)){
+        if self.tc.active {
+            self.apply_attributes(&mut p,programmer,time);
+            self.timed_mib(&mut p,programmer,time);
+        }
+        else if let Some(next_cue)=self.cue.and_then(|i|self.show.cues.get(i+1)){
             if next_cue.mib && next_cue.action==CueAction::Look{
                 if let Some(next_sc)=self.show.scene(next_cue.scene){
                     for (id,l) in &mut p{
@@ -1141,13 +1234,13 @@ impl Desk{
                                     if t>=0.5{
                                         l.gobo=next_l.gobo;l.gobo_rot=next_l.gobo_rot;
                                         l.prism=next_l.prism;l.prism_rot=next_l.prism_rot;l.prism_rays=next_l.prism_rays;
-                                        l.prism_spread=next_l.prism_spread;l.prism_angle=next_l.prism_angle;
+                                        l.prism_spread=next_l.prism_spread;l.prism_angle=next_l.prism_angle;l.prism_sync=next_l.prism_sync;
                                     }
                                     l.dim=0.;
                                 }else{
                                     l.pan=next_l.pan;l.tilt=next_l.tilt;l.gobo=next_l.gobo;l.gobo_rot=next_l.gobo_rot;
                                     l.prism=next_l.prism;l.prism_rot=next_l.prism_rot;l.prism_rays=next_l.prism_rays;
-                                    l.prism_spread=next_l.prism_spread;l.prism_angle=next_l.prism_angle;
+                                    l.prism_spread=next_l.prism_spread;l.prism_angle=next_l.prism_angle;l.prism_sync=next_l.prism_sync;
                                     l.frost=next_l.frost;l.zoom=next_l.zoom;l.focus=next_l.focus;l.iris=next_l.iris;
                                     l.dim=0.;
                                 }
@@ -1164,7 +1257,7 @@ impl Desk{
         let Some(sc)=self.show.scene(id)else{return};let dur=fade.unwrap_or(sc.fade);let was=self.show.on_air.contains(&id);
         self.start_live_fade();self.clear_live_programmer();if self.show.exclusive||force{self.show.on_air.clear()}else{self.show.on_air.retain(|i|*i!=id)}
         if !was||force{self.show.on_air.push(id);self.scene_starts.insert(id,(self.time,self.beat));}
-        self.cue_lanes.retain(|_,sc|self.show.on_air.contains(sc));self.fade_elapsed=0.;self.fade_delay=0.;self.fade_len=dur;self.fade_out_len=dur;self.fade_pos_len=dur;self.fade_col_len=dur;self.fade_beam_len=dur;self.mib_blend.clear();self.scene_time=0.;self.edit_scene=Some(id);
+        self.cue_lanes.retain(|_,sc|self.show.on_air.contains(sc));self.lane_fades.clear();self.fade_elapsed=0.;self.fade_delay=0.;self.fade_len=dur;self.fade_out_len=dur;self.fade_pos_len=dur;self.fade_col_len=dur;self.fade_beam_len=dur;self.mib_blend.clear();self.scene_time=0.;self.edit_scene=Some(id);
     }
     pub fn flash(&mut self,id:u32,down:bool){
         if down && self.flash_held.is_none() && self.show.scene(id).is_some(){
@@ -1172,14 +1265,14 @@ impl Desk{
             let active=std::mem::replace(&mut self.show.on_air,vec![id]);
             self.flash_saved=Some((active,std::mem::take(&mut self.show.programmer)));
             self.flash_live=self.blind.then(||std::mem::take(&mut self.live_prog));
-            self.flash_held=Some(id);self.fade_len=0.;self.fade_out_len=0.;self.fade_delay=0.;self.fade_pos_len=0.;self.fade_col_len=0.;self.fade_beam_len=0.;
+            self.flash_held=Some(id);if !self.tc.active{self.lane_fades.clear();}self.fade_len=0.;self.fade_out_len=0.;self.fade_delay=0.;self.fade_pos_len=0.;self.fade_col_len=0.;self.fade_beam_len=0.;
         }
         if !down && self.flash_held==Some(id){if let Some((active,prog))=self.flash_saved.take(){self.show.on_air=active;self.show.programmer=prog}
             // In Blind the live programmer comes back to DMX; one stashed before Blind began was live then.
             match self.flash_live.take(){Some(l) if self.blind=>self.live_prog=l,None if self.blind=>self.live_prog=self.show.programmer.clone(),_=>{}}
             self.flash_held=None;self.fade_len=0.;self.fade_out_len=0.;self.fade_delay=0.;self.fade_pos_len=0.;self.fade_col_len=0.;self.fade_beam_len=0.;}
     }
-    pub fn release(&mut self){self.freeze=None;self.strobe_pad=false;self.burst=None;self.fx_triggers.clear();self.cue_lanes.clear();self.clear_live_programmer();self.prog_fade_dur=0.;self.flash_live=None;self.show.on_air.clear();self.fade_len=0.;self.fade_out_len=0.;self.fade_delay=0.;self.fade_pos_len=0.;self.fade_col_len=0.;self.fade_beam_len=0.;self.mib_blend.clear();self.strobe=false;self.flash_held=None;self.flash_saved=None;self.playing=false;self.tc_run=false;self.cue=None}
+    pub fn release(&mut self){self.reset_timecode();self.freeze=None;self.strobe_pad=false;self.burst=None;self.fx_triggers.clear();self.cue_lanes.clear();self.lane_fades.clear();self.clear_live_programmer();self.prog_fade_dur=0.;self.flash_live=None;self.show.on_air.clear();self.fade_len=0.;self.fade_out_len=0.;self.fade_delay=0.;self.fade_pos_len=0.;self.fade_col_len=0.;self.fade_beam_len=0.;self.mib_blend.clear();self.strobe=false;self.flash_held=None;self.flash_saved=None;self.playing=false;self.tc_run=false;self.cue=None}
     pub fn trigger_fx(&mut self,kind:FxKind){
         if self.pyro_locked{
             self.notify("Pyro safety lock is active — unlock Pyro Safe to fire effects.",true);
@@ -1271,44 +1364,251 @@ impl Desk{
         self.switch_scene(id,true,Some(0.));self.notify(format!("Recorded {name}."),false);
     }
     pub fn fire_cue(&mut self,i:usize){
+        if !self.tc_run{self.tc.active=false;}
+        self.apply_cue(i,false)
+    }
+    fn apply_cue(&mut self,i:usize,timed:bool){
         let Some(c)=self.show.cues.get(i).cloned()else{return};
         if let Some(held)=self.flash_held{self.flash(held,false);}
         self.mib_blend.clear();
         if let Some(h)=c.haze{self.show.stage.haze=h;}
         match c.action{
             CueAction::Strobe{duration,rate,mode,white}=>self.burst=Some((self.time+duration,rate,mode,white)),
-            CueAction::Blackout{all:true}=>{self.start_live_fade();self.cue_lanes.clear();self.show.on_air.clear();self.clear_live_programmer();self.fade_elapsed=0.;self.fade_delay=c.delay.max(0.);self.fade_len=c.fade.max(0.);self.fade_out_len=self.fade_len;self.fade_pos_len=self.fade_len;self.fade_col_len=self.fade_len;self.fade_beam_len=self.fade_len;},
+            CueAction::Blackout{all:true}=>{self.start_live_fade();self.cue_lanes.clear();self.lane_fades.clear();self.show.on_air.clear();if !timed{self.clear_live_programmer();}self.fade_elapsed=0.;self.fade_delay=c.delay.max(0.);self.fade_len=c.fade.max(0.);self.fade_out_len=self.fade_len;self.fade_pos_len=self.fade_len;self.fade_col_len=self.fade_len;self.fade_beam_len=self.fade_len;},
             action=>{
-                let was_empty=self.cue_lanes.is_empty();self.start_live_fade();self.clear_live_programmer();
+                let prev_lane_scene=self.cue_lanes.get(&c.track).copied();
+                let was_empty=self.cue_lanes.is_empty();self.start_live_fade();if !timed{self.clear_live_programmer();}
+                if timed && self.blind{self.fade_from.clone_from(&self.dmx_fade_from);}
+                if timed && self.track_attributes(&c){self.cue=Some(i);self.last_trigger=self.time;return;}
                 if was_empty{self.show.on_air.clear();}
                 if let Some(prev)=self.cue_lanes.remove(&c.track){if !self.cue_lanes.values().any(|id|*id==prev){self.show.on_air.retain(|id|*id!=prev);}}
-                if action==CueAction::Look && self.show.scene(c.scene).is_some(){
-                    self.cue_lanes.insert(c.track,c.scene);self.show.on_air.retain(|id|*id!=c.scene);self.show.on_air.push(c.scene);
-                    self.scene_starts.insert(c.scene,(self.time,self.beat));self.edit_scene=Some(c.scene);self.scene_time=0.;
+                let mut lane_fixtures=BTreeSet::new();
+                if let Some(prev_id)=prev_lane_scene{
+                    if let Some(prev_sc)=self.show.scene(prev_id){
+                        lane_fixtures.extend(prev_sc.looks.keys().copied());
+                    }
                 }
-                self.fade_elapsed=0.;self.fade_delay=c.delay.max(0.);self.fade_len=c.fade.max(0.);
-                self.fade_out_len=c.out_fade.unwrap_or(c.fade).max(0.);
-                self.fade_pos_len=c.pos_fade.unwrap_or(c.fade).max(0.);self.fade_col_len=c.color_fade.unwrap_or(c.fade).max(0.);
-                self.fade_beam_len=c.beam_fade.unwrap_or(c.fade).max(0.);
+                if action==CueAction::Look{
+                    if let Some(sc)=self.show.scene(c.scene){
+                        lane_fixtures.extend(sc.looks.keys().copied());
+                        if sc.looks.is_empty(){
+                            if let Some(first)=sc.chase.steps.first(){lane_fixtures.extend(first.looks.keys().copied());}
+                        }
+                        self.cue_lanes.insert(c.track,c.scene);self.show.on_air.retain(|id|*id!=c.scene);self.show.on_air.push(c.scene);
+                        self.scene_starts.insert(c.scene,self.scene_clock(0.));self.edit_scene=Some(c.scene);self.scene_time=0.;
+                    }
+                }
+                let delay=c.delay.max(0.);let len=c.fade.max(0.);
+                let out_len=c.out_fade.unwrap_or(c.fade).max(0.);
+                let pos_len=c.pos_fade.unwrap_or(c.fade).max(0.);
+                let col_len=c.color_fade.unwrap_or(c.fade).max(0.);
+                let beam_len=c.beam_fade.unwrap_or(c.fade).max(0.);
+                let mut wheel_dark=vec![];
+                if timed && action==CueAction::Look{
+                    if let Some(sc)=self.show.scene(c.scene){
+                        for (&id,&target) in &sc.looks{
+                            let Some(f)=self.show.fixture(id) else{continue;};
+                            if !c.is_generated() && !f.blackout_color_jump{continue;}
+                            let Some(pf)=self.show.profiles.get(f.profile).filter(|pf|pf.wheel_only()) else{continue;};
+                            let Some(a)=self.fade_from.get(&id) else{continue;};
+                            let slots=pf.nearest_wheel(a.rgb).abs_diff(pf.nearest_wheel(self.show.resolve_presets(id,target).rgb));
+                            if slots>=2 {wheel_dark.push((id,pf.physics.wheel_ms*0.001*slots as f32));}
+                        }
+                    }
+                }
+                self.lane_fades.insert(c.track,LaneFade{ease:c.is_generated(),wheel_dark,from:self.fade_from.clone(),elapsed:0.,delay,len,out_len,pos_len,col_len,beam_len,fixtures:lane_fixtures});
+                self.fade_elapsed=0.;self.fade_delay=delay;self.fade_len=len;
+                self.fade_out_len=out_len;
+                self.fade_pos_len=pos_len;self.fade_col_len=col_len;
+                self.fade_beam_len=beam_len;
             }
         }
+        if timed && !matches!(c.action,CueAction::Strobe{..}) {
+            // Avoid snapping to a luminous fixture home when a lane releases it.
+            let mut owned=BTreeSet::new();
+            for id in self.cue_lanes.values(){
+                if let Some(sc)=self.show.scene(*id){
+                    owned.extend(sc.looks.keys().copied());
+                    for step in &sc.chase.steps {owned.extend(step.looks.keys().copied());}
+                }
+            }
+            let dropped=if c.action== (CueAction::Blackout{all:true}) {
+                self.fade_from.keys().copied().collect()
+            }else{
+                self.lane_fades.get(&c.track).map_or_else(BTreeSet::new, |lf|lf.fixtures.clone())
+            };
+            for id in dropped.difference(&owned) {
+                if let Some(p)=self.fade_from.get(id){self.tc.dark.insert(*id,timecode::dark_position(*p));}
+            }
+            for id in owned {self.tc.dark.remove(&id);}
+        }
         self.cue=Some(i);self.last_trigger=self.time;
+    }
+    pub fn sync_cues_to_playhead(&mut self){
+        self.restore_timecode(self.playhead)
+    }
+    /// Saves the current `show.music`, `show.cues`, and `ai_cfg` settings back into the active `MediaShowSlot`.
+    pub fn save_active_media_slot(&mut self){
+        Self::sync_slot(&mut self.show,&self.ai_cfg);
+    }
+    fn sync_slot(show:&mut Show,config:&crate::auto_show::AiShowConfig){
+        let Some(active_id)=show.active_media_slot else{return};
+        let Some(slot)=show.media_slots.iter_mut().find(|s|s.id==active_id) else{return};
+        if let Some(track)=&show.music{
+            slot.track=track.clone();
+        }
+        slot.cues=show.cues.clone();
+        slot.vibe_brief=config.brief.clone();
+        slot.motion_genre=config.motion_genre;
+        slot.parallel_beams=config.parallel_beams;
+        slot.beam_combo=config.beam_combo;
+        slot.hit_rate=config.hit_rate;
+        slot.prism_rays=config.prism_rays;
+        slot.palette_override=config.palette_override;
+        slot.fan_width=config.fan_width;
+        slot.prism_mode=config.prism_mode;
+        slot.use_floor_halo=config.use_floor_halo;
+        slot.allow_gobo=config.allow_gobo;
+        slot.allow_strobe=config.allow_strobe;
+        slot.allow_blinder=config.allow_blinder;
+        slot.blackout_before_drop=config.blackout_before_drop;
+        slot.auto_haze=config.auto_haze;
+        slot.led_color_weight=config.led_color_weight;
+        slot.seed=config.seed;
+    }
+    #[cfg(test)]
+    pub fn add_or_select_media_slot(&mut self,track:crate::music::Track)->u32{
+        let id=self.register_media(track,true);
+        self.select_media_slot(id);
+        id
+    }
+    fn slot_config(cfg:&mut crate::auto_show::AiShowConfig,slot:&MediaShowSlot){
+        cfg.brief=slot.vibe_brief.clone();
+        cfg.motion_genre=slot.motion_genre;
+        cfg.parallel_beams=slot.parallel_beams;
+        cfg.beam_combo=slot.beam_combo;
+        cfg.hit_rate=slot.hit_rate;
+        cfg.prism_rays=slot.prism_rays.clamp(2,16);
+        cfg.palette_override=slot.palette_override;
+        cfg.fan_width=slot.fan_width;
+        cfg.prism_mode=slot.prism_mode;
+        cfg.use_floor_halo=slot.use_floor_halo;
+        cfg.allow_gobo=slot.allow_gobo;
+        cfg.allow_strobe=slot.allow_strobe;
+        cfg.allow_blinder=slot.allow_blinder;
+        cfg.blackout_before_drop=slot.blackout_before_drop;
+        cfg.auto_haze=slot.auto_haze;
+        cfg.led_color_weight=slot.led_color_weight;
+        cfg.seed=slot.seed.max(1);
+    }
+    pub(crate) fn ai_config_dirty(&self)->bool{
+        let Some(id)=self.show.active_media_slot else{return false};
+        let Some(slot)=self.show.media_slots.iter().find(|s|s.id==id) else{return false};
+        let c=&self.ai_cfg;
+        slot.vibe_brief!=c.brief
+            || slot.motion_genre!=c.motion_genre
+            || slot.parallel_beams!=c.parallel_beams
+            || slot.beam_combo!=c.beam_combo
+            || slot.hit_rate!=c.hit_rate
+            || slot.prism_rays!=c.prism_rays
+            || slot.palette_override!=c.palette_override
+            || slot.fan_width!=c.fan_width
+            || slot.prism_mode!=c.prism_mode
+            || slot.use_floor_halo!=c.use_floor_halo
+            || slot.allow_strobe!=c.allow_strobe
+            || slot.allow_blinder!=c.allow_blinder
+            || slot.allow_gobo!=c.allow_gobo
+            || slot.blackout_before_drop!=c.blackout_before_drop
+            || slot.auto_haze!=c.auto_haze
+            || (slot.led_color_weight-c.led_color_weight).abs()>0.005
+            || slot.seed!=c.seed
+    }
+    /// Switches the active Timecode workspace to `slot_id`, restoring its track, cues, vibe settings, and LED link.
+    pub fn select_media_slot(&mut self,slot_id:u32)->bool{
+        if self.show.active_media_slot==Some(slot_id) && self.show.music.is_some(){
+            return true;
+        }
+        if self.external.follow{
+            self.notify("Turn off Follow before switching the live song.",true);
+            return false;
+        }
+        self.save_active_media_slot();
+        let Some(slot)=self.show.media_slots.iter().find(|s|s.id==slot_id).cloned() else{return false};
+        self.reset_timecode();
+        self.alternate=None;
+        self.version_job=None;
+        self.show.active_media_slot=Some(slot_id);
+        self.show.bpm=slot.track.bpm;
+        self.show.music=Some(slot.track.clone());
+        self.show.cues=slot.cues.clone();
+        Self::slot_config(&mut self.ai_cfg,&slot);
+        if slot.track.has_video && slot.sync_led_wall{
+            let led_idx=slot.linked_led_object_id
+                .and_then(|oid|self.show.stage.objects.iter().position(|o|o.id==oid))
+                .or_else(||self.show.stage.objects.iter().position(|o|o.kind=="LED wall"))
+                .or_else(||self.show.stage.objects.iter().position(|o|o.surface.led.is_some()));
+            if let Some(idx)=led_idx{
+                let obj=&mut self.show.stage.objects[idx];
+                obj.surface.content=crate::stage_tools::Content::Video;
+                obj.surface.video_path=slot.track.path.clone();
+                obj.surface.video_sync_playhead=true;
+            }
+        }
+        self.cue_lanes.clear();self.lane_fades.clear();self.show.on_air.clear();self.cue=None;
+        self.dirty=true;
+        true
+    }
+    /// Removes a media slot and cleans up any orphaned `[AI]` scenes.
+    pub fn remove_media_slot(&mut self,slot_id:u32){
+        let was_active=self.show.active_media_slot==Some(slot_id);
+        if was_active && self.external.follow{
+            self.notify("Turn off Follow before removing the live song.",true);
+            return;
+        }
+        self.show.media_slots.retain(|s|s.id!=slot_id);
+        if was_active{
+            self.reset_timecode();
+            self.show.active_media_slot=None;
+            if let Some(next_id)=self.show.media_slots.first().map(|s|s.id){
+                self.select_media_slot(next_id);
+            }else{
+                self.show.music=None;
+                self.show.cues.clear();
+                self.sync_cues_to_playhead();
+            }
+        }
+        crate::auto_director::gc_orphaned_auto_scenes(&mut self.show);
+        self.dirty=true;
+    }
+    /// Selects `slot_id`, auto-generates cues if empty, syncs LED video, and starts Timecode playback cleanly.
+    pub fn run_media_slot_timecode(&mut self,slot_id:u32){
+        if !self.select_media_slot(slot_id){return}
+        if self.show.cues.is_empty(){
+            if let Err(e)=self.generate_first_show(){self.notify(e,true);return;}
+        }
+        self.play_timecode(true);
     }
     pub fn go(&mut self,back:bool){let n=self.show.cues.len();if n==0{return}let i=match self.cue{Some(i) if back=>i.saturating_sub(1),Some(i)=>(i+1).min(n-1),None=>0};self.fire_cue(i);}
     pub fn tap(&mut self){if self.tap_times.back().is_some_and(|t|self.time-*t>2.){self.tap_times.clear()}self.tap_times.push_back(self.time);if self.tap_times.len()>6{self.tap_times.pop_front();}if self.tap_times.len()>1{let sec=self.time-self.tap_times[0];if sec>0.15{self.show.bpm=(60.*(self.tap_times.len()-1) as f32/sec).clamp(20.,400.).round();}}}
     pub fn toggle_favorite(&mut self,kind:FavoriteKind,id:u32,label:String){
-        if let Some(pos)=self.show.favorites.iter().position(|f|f.kind==kind&&f.id==id){
+        if let Some(pos)=self.show.favorites.iter().position(|f|f.kind==kind && if kind==FavoriteKind::Cue{f.cue_index(&self.show.cues)==Some(id as usize)}else{f.id==id}){
             let removed=self.show.favorites.remove(pos);
             self.dirty=true;
             self.notify(format!("Unpinned '{}' from ★ Favorites.",removed.label),false);
         }else{
-            self.show.favorites.push(FavoriteItem{kind,id,label:label.clone()});
+            let cue_key=if kind==FavoriteKind::Cue {
+                let Some(c)=self.show.cues.get(id as usize) else{return};
+                let key=c.pin.unwrap_or_else(||self.show.id());
+                self.show.cues[id as usize].pin=Some(key);
+                Some(key)
+            }else{None};
+            self.show.favorites.push(FavoriteItem{kind,id,label:label.clone(),cue_key});
             self.dirty=true;
             self.notify(format!("Pinned '{}' to ★ Favorites.",label),false);
         }
     }
     pub fn is_favorite(&self,kind:FavoriteKind,id:u32)->bool{
-        self.show.favorites.iter().any(|f|f.kind==kind&&f.id==id)
+        self.show.favorites.iter().any(|f|f.kind==kind && if kind==FavoriteKind::Cue{f.cue_index(&self.show.cues)==Some(id as usize)}else{f.id==id})
     }
     pub fn freeze_fx_to_chase(&mut self)->Option<u32>{
         let mut targets:Vec<(u32,Program)>=self.show.fixtures.iter()
@@ -1348,6 +1648,8 @@ impl Desk{
                 ev.fx=0;
                 ev.fx_slot=None;
                 ev.tilt_saw=None;
+                ev.flyout=None;
+                ev.prism_sync=None;
                 step_looks.insert(fid,ev);
             }
             steps.push(crate::playback::Step{looks:step_looks,length:1.0});
@@ -1407,10 +1709,11 @@ impl Desk{
         out.clear();
         out.reserve(self.show.fixtures.len());
         let max_len=self.fade_len.max(self.fade_out_len).max(self.fade_pos_len).max(self.fade_col_len).max(self.fade_beam_len);
-        let fading=(max_len>0.||self.fade_delay>0.) && (self.fade_elapsed-back-self.fade_delay)<max_len;
+        let lane_fading=self.lane_fades.len()>1 && self.lane_fades.values().any(|lf|{let ml=lf.max_len();(ml>0.||lf.delay>0.)&&(lf.elapsed-back-lf.delay)<ml});
+        let fading=lane_fading||((max_len>0.||self.fade_delay>0.) && (self.fade_elapsed-back-self.fade_delay)<max_len);
         let prog_fading=self.prog_fade_dur>0. && self.prog_fade_elapsed-back<self.prog_fade_dur;
         let mib_active=self.cue.and_then(|i|self.show.cues.get(i+1)).is_some_and(|c|c.mib && c.action==CueAction::Look);
-        if self.show.on_air.is_empty() && !fading && !prog_fading && !mib_active {
+        if !self.tc.active && self.show.on_air.is_empty() && !fading && !prog_fading && !mib_active {
             for f in &self.show.fixtures {
                 let p=if let Some(&l)=programmer.get(&f.id){
                     if l.preset_pos.is_none()&&l.preset_color.is_none()&&l.preset_beam.is_none(){l}else{self.show.resolve_presets(f.id,l)}
@@ -1457,7 +1760,7 @@ impl Desk{
             || (p.channels.iter().any(|c|c=="pan") && p.channels.iter().any(|c|c=="tilt"))
     }
     fn apply_al_ritmo_limits_looks(&self,out:&mut Looks){
-        if self.al_ritmo.enabled{
+        if self.al_ritmo.enabled && !self.tc.active{
             self.al_ritmo.apply_live_limits(&self.show,out,self.audio_in.analyzer.vu);
             return;
         }
@@ -1488,7 +1791,7 @@ impl Desk{
         };
         let has_ap=self.al_ritmo.aperture<0.999;
         let ap=self.al_ritmo.aperture.clamp(0.0,1.0);
-        if !self.al_ritmo.enabled{
+        if !self.al_ritmo.enabled || self.tc.active{
             for (f,l) in self.show.fixtures.iter().zip(out.iter_mut()){
                 if !has_ap && l.tilt>=tmin && l.tilt<=tmax {continue}
                 if !self.is_safe_moving_head(f){continue}
@@ -1534,6 +1837,22 @@ impl Desk{
             }
         }
     }
+    fn effect_sampler(&self,beat:f32)->impl Fn(Program,usize,usize,&Fixture)->Program + '_ {
+        let (song,prism)=if self.tc.active {
+            let lag=if self.tc_run{(self.beat-beat).max(0.)*60./(self.show.bpm*self.speed()).max(1.)}else{0.};
+            let (at,song)=self.scene_clock(lag);
+            // A speed fader may retime a chase. Prism ramps are anchored to the audio grid.
+            (song,self.show.music.as_ref().map_or(song,|t|t.beat_at(at)))
+        }else{(beat,beat)};
+        move |p,slot,count,f| {
+            let at=if p.prism_sync.is_some(){prism}else if self.show.programmer.contains_key(&f.id){beat}else{song};
+            let mut result=evaluate(p,slot,count,at,&self.show,f);
+            if self.tc.active && !self.tc_run && p.prism_sync.is_some(){
+                result.pause_prism(&self.show.profiles[f.profile]);
+            }
+            result
+        }
+    }
     pub(crate) fn finalize_evaluated(&self,out:&mut Looks){self.evaluate_at(out,self.beat)}
     pub(crate) fn finalize_evaluated_flat(&self,out:&mut [Program],beat:f32){
         const MAX_FX:usize=32;
@@ -1542,19 +1861,40 @@ impl Desk{
         let mut any_fx=false;
         for p in out.iter(){
             if p.fx<n_fx{counts[p.fx]+=1;}
-            if p.fx!=0 || p.tilt_saw.is_some(){any_fx=true;}
+            if p.has_fx(){any_fx=true;}
         }
         if any_fx{
+            let sample=self.effect_sampler(beat);
             let mut slots=[0usize;MAX_FX];
             for (f,l) in self.show.fixtures.iter().zip(out.iter_mut()){
                 let k=l.fx.min(n_fx-1);
-                if l.fx!=0 || l.tilt_saw.is_some(){
-                    *l=evaluate(*l,slots[k],counts[k],beat,&self.show,f);
+                if l.has_fx(){
+                    *l=sample(*l,slots[k],counts[k],f);
                 }
                 slots[k]+=1;
             }
         }
+        if self.tc.active && !self.tc_run {
+            for (p,f) in out.iter_mut().zip(&self.show.fixtures){
+                if !self.show.programmer.contains_key(&f.id){p.strobe=0.;}
+            }
+        }
         self.apply_al_ritmo_limits_flat(out);
+        if self.auto_director.enabled && !self.external.follow && !self.tc_run && !self.tc.active{
+            if let Some((_,_,ref topo))=self.rig_topo{
+                let mut dummy_cells=CellLooks::new();
+                self.auto_director.apply_live_reactive_flat(
+                    &self.show,
+                    topo,
+                    &self.audio_in.analyzer,
+                    &self.visual_features,
+                    self.ai_cfg.led_sync_mode,
+                    self.ai_cfg.led_color_weight,
+                    out,
+                    &mut dummy_cells,
+                );
+            }
+        }
         let master=self.show.master;
         if (master-1.0).abs()>1e-6{
             for l in out.iter_mut(){l.dim*=master;}
@@ -1589,21 +1929,44 @@ impl Desk{
         let mut any_fx=false;
         for p in out.values(){
             if p.fx<n_fx{counts[p.fx]+=1;}
-            if p.fx!=0 || p.tilt_saw.is_some(){any_fx=true;}
+            if p.has_fx(){any_fx=true;}
         }
         if any_fx{
+            let sample=self.effect_sampler(beat);
             let mut slots=[0usize;MAX_FX];
             for f in &self.show.fixtures{
                 if let Some(l)=out.get_mut(&f.id){
                     let k=l.fx.min(n_fx-1);
-                    if l.fx!=0 || l.tilt_saw.is_some(){
-                        *l=evaluate(*l,slots[k],counts[k],beat,&self.show,f);
+                    if l.has_fx(){
+                        *l=sample(*l,slots[k],counts[k],f);
                     }
                     slots[k]+=1;
                 }
             }
         }
+        if self.tc.active && !self.tc_run {
+            for (id,p) in out.iter_mut(){if !self.show.programmer.contains_key(id){p.strobe=0.;}}
+        }
         self.apply_al_ritmo_limits_looks(out);
+        if self.auto_director.enabled && !self.external.follow && !self.tc_run && !self.tc.active{
+            if let Some((_,_,ref topo))=self.rig_topo{
+                let mut flat:Vec<Program>=self.show.fixtures.iter().map(|f|out.get(&f.id).copied().unwrap_or(f.home)).collect();
+                let mut dummy_cells=CellLooks::new();
+                self.auto_director.apply_live_reactive_flat(
+                    &self.show,
+                    topo,
+                    &self.audio_in.analyzer,
+                    &self.visual_features,
+                    self.ai_cfg.led_sync_mode,
+                    self.ai_cfg.led_color_weight,
+                    &mut flat,
+                    &mut dummy_cells,
+                );
+                for (f,p) in self.show.fixtures.iter().zip(flat.into_iter()){
+                    if let Some(slot)=out.get_mut(&f.id){*slot=p;}
+                }
+            }
+        }
         let master=self.show.master;
         if (master-1.0).abs()>1e-6{
             for l in out.values_mut(){l.dim*=master;}
@@ -1633,7 +1996,7 @@ impl Desk{
         self.show.fixtures.iter().any(|f|self.show.profiles.get(f.profile).is_some_and(|p|matches!(p.kind.as_str(),"Fog machine"|"Hazer")))
     }
     pub fn smoke_active(&self)->bool{
-        !self.black&&(self.smoke_manual||(self.smoke_timer_on&&self.smoke_timer_elapsed<self.smoke_burst_s.max(0.1)))
+        !self.black&&(self.smoke_manual||self.auto_haze_active||(self.smoke_timer_on&&self.smoke_timer_elapsed<self.smoke_burst_s.max(0.1)))
     }
     pub fn trigger_lamp_or_reset(&mut self,action:&str){
         let ids:Vec<u32>=if self.sel.is_empty(){self.show.fixtures.iter().map(|f|f.id).collect()}else{self.sel.iter().copied().collect()};
@@ -1682,9 +2045,7 @@ impl Desk{
             }
             let Some(p)=out.get_mut(&f.id) else{continue};
             let Some(pf)=self.show.profiles.get(f.profile) else{continue};
-            let cur_col=if pf.wheel.is_empty(){0}else{
-                pf.wheel.iter().enumerate().min_by_key(|(_,(_,swatch))|p.rgb.iter().zip(swatch).map(|(a,b)|(*a as i32-*b as i32).pow(2)).sum::<i32>()).map_or(0,|(i,_)|i)
-            };
+            let cur_col=if pf.wheel_only(){pf.nearest_wheel(p.rgb)}else{0};
             let cur_gobo=if pf.gobos.is_empty(){
                 if p.gobo<=7{0}else{1+(p.gobo as usize-8)/16}
             }else{
@@ -1694,7 +2055,10 @@ impl Desk{
             let mut jump=0usize;
             if f.blackout_color_jump&&cur_col!=entry.0{jump=jump.max(cur_col.abs_diff(entry.0));}
             if f.blackout_gobo_jump&&cur_gobo!=entry.1{jump=jump.max(cur_gobo.abs_diff(entry.1));}
-            if jump>=5{entry.2=entry.2.max(0.50);}else if jump>=2{entry.2=entry.2.max(0.33);}
+            if jump>=2{
+                let transit=pf.physics.wheel_ms*0.001*jump as f32;
+                entry.2=entry.2.max(if self.tc.active{transit}else if jump>=5{0.50}else{0.33});
+            }
             entry.0=cur_col;
             entry.1=cur_gobo;
             if entry.2>0.{p.dim=0.;}
@@ -1713,11 +2077,12 @@ impl Desk{
     fn post_at_flat(&self,out:&mut [Program],time:f32,strobe:bool){
         if !strobe&&!self.black{return}
         if strobe{
-            let lit_len=out.iter().filter(|p|p.dim>0.).count();
+            let scope=self.tc.burst_scene.and_then(|sid|self.show.scene(sid));
+            let lit_len=out.iter().zip(&self.show.fixtures).filter(|(p,f)|p.dim>0. && scope.is_none_or(|s|s.looks.contains_key(&f.id))).count();
             let (_,rate,mode,white)=self.burst.unwrap_or((0.,self.strobe_rate,self.strobe_mode,self.strobe_white));
             let mut i=0usize;
-            for l in out.iter_mut(){
-                if l.dim>0.{
+            for (l,f) in out.iter_mut().zip(&self.show.fixtures){
+                if l.dim>0. && scope.is_none_or(|s|s.looks.contains_key(&f.id)){
                     if !crate::playback::strobe_lit(mode,time,rate,i,lit_len){l.dim=0.;}
                     if white{l.rgb=[255;3];}
                     i+=1;
@@ -1729,12 +2094,13 @@ impl Desk{
     fn post_at(&self,out:&mut Looks,time:f32,strobe:bool){
         if !strobe&&!self.black{return}
         if strobe{
-            let lit_len=self.show.fixtures.iter().filter(|f|out.get(&f.id).is_some_and(|p|p.dim>0.)).count();
+            let scope=self.tc.burst_scene.and_then(|sid|self.show.scene(sid));
+            let lit_len=self.show.fixtures.iter().filter(|f|out.get(&f.id).is_some_and(|p|p.dim>0.) && scope.is_none_or(|s|s.looks.contains_key(&f.id))).count();
             let (_,rate,mode,white)=self.burst.unwrap_or((0.,self.strobe_rate,self.strobe_mode,self.strobe_white));
             let mut i=0usize;
             for f in &self.show.fixtures{
                 if let Some(l)=out.get_mut(&f.id){
-                    if l.dim>0.{
+                    if l.dim>0. && scope.is_none_or(|s|s.looks.contains_key(&f.id)){
                         if !crate::playback::strobe_lit(mode,time,rate,i,lit_len){l.dim=0.;}
                         if white{l.rgb=[255;3];}
                         i+=1;
@@ -1745,6 +2111,7 @@ impl Desk{
         if self.black{for l in out.values_mut(){l.dim=0.;}}
     }
     pub fn preview_looks(&self)->Looks{
+        if let Some(p)=self.preview_override(){return p.clone()}
         if !self.live.is_empty(){return self.live.clone()}
         let dmx_driven=self.dmx_driven_preview || self.dmx_in_mode==DmxInMode::VisualizerOnly;
         let mut out=if !self.live.is_empty(){
@@ -1856,6 +2223,7 @@ impl Desk{
 
     pub fn tick(&mut self,ctx:&Context){
         self.poll_mvr_xchange();
+        self.poll_versions(ctx);
         if self.black || ctx.input(|i| !i.focused || !i.pointer.primary_down() || i.pointer.any_released()){
             self.hold_cmd=None;
         }
@@ -1869,12 +2237,14 @@ impl Desk{
         self.clock_beat+=elapsed*f64::from(self.show.bpm*self.speed())/60.;
         self.time=self.clock_seconds as f32;
         self.beat=self.clock_beat as f32;
-        self.scene_time+=dt;self.fade_elapsed+=dt;self.prog_fade_elapsed+=dt;
+        if !self.tc.active && !self.tc_run{self.advance_fades(dt);}
+        self.prog_fade_elapsed+=dt;
         if !cfg!(test) && self.dirty {
             self.autosave_elapsed += dt;
             if self.autosave_elapsed >= 30.0 {
                 self.autosave_elapsed = 0.0;
-                let _ = crate::files::save_autosave(&self.show);
+                self.save_active_media_slot();
+                if let Err(e)=crate::files::save_autosave(&self.show){self.notify(e,true);}
             }
         } else if !self.dirty {
             self.autosave_elapsed = 0.0;
@@ -1885,48 +2255,15 @@ impl Desk{
         }else{
             self.smoke_timer_elapsed=0.;
         }
-        for (_,_,rem) in self.wheel_blackout.values_mut(){*rem=(*rem-dt).max(0.);}
+        for (_,_,rem) in self.wheel_blackout.values_mut().chain(self.blind_wheel.values_mut()){*rem=(*rem-dt).max(0.);}
         if let Some(goal)=self.cam_goal{if self.camera.step_toward(&goal,dt.max(1./60.)){self.cam_goal=None;}self.force_redraw=true;}
         let mut preview_dt=dt;
         let mut cue_edges=vec![];
-        if self.tc_run{
-            let prev=self.playhead;
-            if prev!=self.clock_tc as f32{self.clock_tc=f64::from(prev);}
-            self.clock_tc+=elapsed;
-            self.playhead=self.clock_tc as f32;
-            let mut due:Vec<(usize,f32)>=self.show.cues.iter().enumerate().filter(|(_,c)|c.timed&&(c.at>prev||prev==0.)&&c.at<=self.playhead).map(|(i,c)|(i,c.at)).collect();
-            due.sort_by(|a,b|a.1.total_cmp(&b.1));
-            for (i,at) in due{
-                let back=((self.clock_tc-f64::from(at)) as f32).clamp(0.,preview_dt);
-                let rate=self.show.bpm*self.speed()/60.;
-                let (time,beat)=(self.time,self.beat);
-                self.time-=back;
-                self.beat-=back*rate;
-                self.fade_elapsed-=back;
-                self.prog_fade_elapsed-=back;
-                // Finish the preceding interval while its scene and fade are still available.
-                if dt<=5. && !self.dmx_driven_preview && self.dmx_in_mode!=DmxInMode::VisualizerOnly && self.freeze.is_none(){
-                    let mut sim=std::mem::take(&mut self.physics);
-                    let mut phases=std::mem::take(&mut self.phases);
-                    sim.advance(&self.show,preview_dt-back,self.motor_physics,|lag|{
-                        let mut p=self.compose(&self.show.programmer,&self.fade_from,&self.prog_fade_from,lag);
-                        self.evaluate_at(&mut p,self.beat-lag*rate);
-                        let t=self.time-lag;
-                        self.post_at(&mut p,t,self.strobe_pad||self.burst.is_some_and(|x|x.0>t));
-                        p
-                    },&mut phases);
-                    cue_edges.append(&mut sim.edges);
-                    self.physics=sim;
-                    self.phases=phases;
-                    preview_dt=back;
-                }
-                self.fire_cue(i);
-                self.fade_elapsed+=back;
-                self.prog_fade_elapsed+=back;
-                self.time=time;
-                self.beat=beat;
-            }
-            if !self.show.cues.is_empty()&&self.show.music.is_none()&&self.playhead>=self.show.cues.iter().map(|c|c.at+c.hold.max(c.fade)).fold(0.,f32::max){self.tc_run=false}
+        self.process_midi();
+        if self.external.follow{
+            self.external_tick(ctx,&mut preview_dt,&mut cue_edges);
+        }else if self.tc_run{
+            self.internal_tick(elapsed,&mut preview_dt,&mut cue_edges);
         }else if self.playing{if let Some(i)=self.cue{if let Some(c)=self.show.cues.get(i){if self.time-self.last_trigger>=c.hold.max(c.fade).max(0.05) && (self.auto_follow||c.follow){if i+1<self.show.cues.len(){self.fire_cue(i+1)}else{self.playing=false}}}}}
         if let Some(job)=&self.movie_job{
             match job.try_recv(){
@@ -1935,8 +2272,8 @@ impl Desk{
                 Err(_)=>ctx.request_repaint_after(std::time::Duration::from_millis(200)),
             }
         }
-        if let Some(result)=self.track_job.as_ref().and_then(|rx|rx.try_recv().ok()){self.track_job=None;match result{Ok(track)=>{self.show.bpm=track.bpm;self.show.music=Some(track);self.dirty=true;self.notify("Reference audio analysed.",false)},Err(e)=>self.notify(e,true)}}
-        if self.tc_run{
+        self.poll_import(ctx);
+        if self.tc_run && !self.external.follow{
             if self.tc_out_artnet{
                 let period=1.0/self.show.fps.max(1) as f32;
                 self.tc_artnet_accum+=dt;
@@ -1948,19 +2285,54 @@ impl Desk{
             if self.tc_out_mtc{
                 self.midi.send_mtc_tick(self.playhead,self.show.fps,dt);
             }
-            if let Some(track)=&self.show.music{if self.playhead>=track.duration{self.tc_run=false;}else if !self.player.active(){if let Err(e)=self.player.start(&track.path,self.playhead){self.tc_run=false;self.notify(e,true)}}}
         }else{
             self.tc_artnet_accum=0.0;
-            if let Some(pos)=self.tc_flywheel.tick(dt,self.show.fps){
-                self.playhead=pos;
+            if self.player.opened(){self.player.stop();}
+        }
+        self.audio_in.poll(dt);
+        if self.auto_director.enabled{
+            let n_fix=self.show.fixtures.len();
+            let stale=self.rig_topo.as_ref().is_none_or(|(rev,len,_)|*rev!=self.geometry_revision||*len!=n_fix);
+            if stale{
+                let topo=crate::rig_topology::RigTopology::analyze(&self.show,self.active_layout,&self.ai_cfg.groups);
+                self.rig_topo=Some((self.geometry_revision,n_fix,topo));
             }
         }
-        if !self.tc_run && self.player.active(){self.player.stop();}
-        self.audio_in.poll(dt);
-        if self.audio_in.listening || self.al_ritmo.enabled {
+        let mut led_cells=CellLooks::new();
+        let playhead_opt=self.tc.active.then_some(self.playhead);
+        self.visual_features=render::sample_active_led_visual(
+            &self.show,
+            self.time,
+            playhead_opt,
+            Some(&self.audio_in.analyzer.spectrum),
+            &mut self.stage_cache.media,
+            &mut self.visual_analyzer,
+            Some(&mut led_cells),
+        );
+        if self.auto_director.enabled && !self.external.follow && !self.tc_run && !self.tc.active{
+            ctx.request_repaint();
+            if self.auto_director.source_mode==crate::auto_director::AutoSourceMode::TrackRecognition{
+                self.track_recognizer.feed_mags(&self.audio_in.analyzer.last_mags,dt);
+                self.auto_director.update_track_recognition(&self.track_recognizer,&self.auto_setlist.tracks);
+            }
+            self.auto_haze_active=self.auto_director.step_auto_haze(
+                dt,
+                self.black,
+                self.ai_cfg.auto_haze||self.auto_director.directive.auto_haze,
+                self.audio_in.analyzer.musical_state,
+                self.visual_features.visual_flux,
+            );
+            if let Some(sid)=self.auto_director.maybe_step_led_scene(self.time,&self.visual_features,&mut self.show,&mut self.ai_cfg){
+                self.switch_scene(sid,true,Some(0.35));
+                self.force_redraw=true;
+            }
+        }else if !self.auto_director.enabled{
+            self.auto_haze_active=false;
+        }
+        if self.audio_in.listening || (self.al_ritmo.enabled && !self.external.follow && !self.tc_run && !self.tc.active) {
             ctx.request_repaint();
         }
-        if self.al_ritmo.enabled {
+        if self.al_ritmo.enabled && !self.external.follow && !self.tc_run && !self.tc.active {
             let vu = self.audio_in.analyzer.vu;
             let live_bpm = self.audio_in.analyzer.bpm;
             let beat_pulse = self.audio_in.analyzer.beat_pulse;
@@ -1995,7 +2367,6 @@ impl Desk{
                 self.burst = Some((self.time + 0.6, 12.0, 0, true));
             }
         }
-        self.process_midi();
         self.midi.send_led_feedback(&self.show.midi,&self.show.on_air,self.black,self.blind,self.show.master,&self.show.groups);
         self.process_osc();
         self.send_osc_feedback(false);
@@ -2083,11 +2454,11 @@ impl Desk{
         });
         let pyro=self.pyro_masks();
         let whole=|id:&u32|pyro.get(id).is_some_and(|m|m.0);
-        // Advance smooth MIB progress before composing looks
-        if let Some(next_cue)=self.cue.and_then(|i|self.show.cues.get(i+1)){
+        if self.tc.active {self.mib_blend.clear();}
+        else if let Some(next_cue)=self.cue.and_then(|i|self.show.cues.get(i+1)){
             if next_cue.mib && next_cue.action==CueAction::Look{
                 let dur=next_cue.mib_fade.max(0.25);
-                let step=if dt>0.{dt/dur}else{0.};
+                let step=if dt>0. && (!self.tc.active || self.tc_run){dt/dur}else{0.};
                 let cur_scenes=self.show.resolved_scenes_only(&self.show.on_air,self.time,self.beat,&self.scene_starts);
                 for f in &self.show.fixtures{
                     let is_dark=cur_scenes.get(&f.id).is_none_or(|l|l.dim<=0.005);
@@ -2108,7 +2479,7 @@ impl Desk{
         let fading=self.fade_elapsed-dt<self.fade_delay+self.fade_len.max(self.fade_out_len).max(self.fade_pos_len).max(self.fade_col_len).max(self.fade_beam_len)
             || self.prog_fade_elapsed-dt<self.prog_fade_dur;
         let changing=fading || self.show.on_air.iter().any(|&id|self.show.scene(id).is_some_and(|s|!s.chase.steps.is_empty()));
-        let fx_base=(self.strobe_pad || self.burst.is_some() || changing || out.values().any(|p|p.fx!=0||p.tilt_saw.is_some())).then(||out.clone());
+        let fx_base=(self.strobe_pad || self.burst.is_some() || changing || out.values().any(Program::has_fx)).then(||out.clone());
         self.finalize_evaluated(&mut out);
         self.apply_smoke(&mut out);
         if self.burst.is_some_and(|(until,_,_,_)|self.time>=until){self.burst=None;}
@@ -2131,7 +2502,9 @@ impl Desk{
             if !*on && elapsed>=0.5{self.freeze=None;}
         }
         self.apply_post_fx(&mut out);
+        if self.blind{std::mem::swap(&mut self.blind_wheel,&mut self.wheel_blackout);}
         self.apply_wheel_blackout(&mut out);
+        if self.blind{std::mem::swap(&mut self.blind_wheel,&mut self.wheel_blackout);}
 
         let dmx_source=if self.blind{
             let mut dmx_out=self.dmx_source();
@@ -2160,6 +2533,18 @@ impl Desk{
             for (id, cells) in &mut decoded_cells {
                 let dim = dmx_looks.get(id).map_or(0., |p| p.dim);
                 for cell in cells { cell.dim = dim; }
+            }
+        }
+        if !self.black && self.dmx_in_mode != DmxInMode::VisualizerOnly && self.auto_director.enabled
+            && self.ai_cfg.led_sync_mode != crate::visual_sync::LedSyncMode::Off
+            && decoded_cells.is_empty() && !led_cells.is_empty()
+        {
+            for (id, mut cells) in led_cells {
+                if self.show.fixture(id).is_some_and(|f| !self.show.is_pyro(f) && self.show.profiles.get(f.profile).is_some_and(|p| !p.is_effect() && !p.unverified)) {
+                    let dim = dmx_looks.get(&id).map_or(0., |p| p.dim);
+                    for cell in &mut cells { cell.dim = dim; }
+                    decoded_cells.insert(id, cells);
+                }
             }
         }
         self.levels=output::frames_with_cells(&self.show,dmx_looks,(!decoded_cells.is_empty()).then_some(&decoded_cells),self.beat);
@@ -2318,6 +2703,8 @@ impl Desk{
                 buf.extend_from_slice(&eval_base_buf);
             }
         },&mut eval_target_buf,&mut live_out,&mut phases);
+        // An end cue exactly at EOF has no remaining physics interval in this frame.
+        let song_dark=self.tc.finished && !dmx_driven && out.values().all(|p|p.dim==0.);
         out=live_out;
         self.eval_target_buf=eval_target_buf;
         self.eval_base_buf=eval_base_buf;
@@ -2335,7 +2722,7 @@ impl Desk{
         self.physics=physics;
         self.phases=phases;
         for (id,p) in &mut out{
-            if self.black || (whole(id) && (self.pyro_locked||self.unlock_hold.contains(id))){p.dim=0.;}
+            if self.black || song_dark || (whole(id) && (self.pyro_locked||self.unlock_hold.contains(id))){p.dim=0.;}
         }
         if self.black{
             for cs in decoded_cells.values_mut(){for c in cs{c.dim=0.;}}
@@ -2379,13 +2766,13 @@ impl Desk{
                 PresetKind::Color=>{p.rgb=val.rgb;p.white=val.white;p.amber=val.amber;p.uv=val.uv;p.cto=val.cto;p.ctb=val.ctb;p.color_split=val.color_split;p.color_secondary=val.color_secondary;p.preset_color=Some(pr.id);}
                 PresetKind::Beam=>{
                     p.animation=val.animation;p.gobo=val.gobo;p.gobo_rot=val.gobo_rot;p.prism=val.prism;p.prism_rot=val.prism_rot;
-                    p.prism_rays=val.prism_rays;p.prism_spread=val.prism_spread;p.prism_angle=val.prism_angle;
+                    p.prism_rays=val.prism_rays;p.prism_spread=val.prism_spread;p.prism_angle=val.prism_angle;p.prism_sync=val.prism_sync;
                     p.frost=val.frost;p.zoom=val.zoom;p.focus=val.focus;p.iris=val.iris;p.shutter_blades=val.shutter_blades;p.shutter_rot=val.shutter_rot;p.preset_beam=Some(pr.id);
                 }
                 PresetKind::All=>{
                     p.dim=val.dim;p.pan=val.pan;p.tilt=val.tilt;p.rgb=val.rgb;p.white=val.white;p.amber=val.amber;p.uv=val.uv;p.cto=val.cto;p.ctb=val.ctb;p.color_split=val.color_split;p.color_secondary=val.color_secondary;
                     p.animation=val.animation;p.gobo=val.gobo;p.gobo_rot=val.gobo_rot;p.prism=val.prism;p.prism_rot=val.prism_rot;
-                    p.prism_rays=val.prism_rays;p.prism_spread=val.prism_spread;p.prism_angle=val.prism_angle;
+                    p.prism_rays=val.prism_rays;p.prism_spread=val.prism_spread;p.prism_angle=val.prism_angle;p.prism_sync=val.prism_sync;
                     p.frost=val.frost;p.zoom=val.zoom;p.focus=val.focus;p.iris=val.iris;p.shutter_blades=val.shutter_blades;p.shutter_rot=val.shutter_rot;
                     p.preset_pos=Some(pr.id);p.preset_color=Some(pr.id);p.preset_beam=Some(pr.id);
                 }
@@ -2657,7 +3044,7 @@ impl Desk{
         let fade_end=self.fade_delay+self.fade_len.max(self.fade_out_len).max(self.fade_pos_len).max(self.fade_col_len);
         self.playing||self.tc_run||self.strobe||self.spinning||self.motor_settling||self.animated_screen()||self.active_effects()
             ||!self.fx_triggers.is_empty()
-            ||self.fade_elapsed<fade_end||self.prog_fade_elapsed<self.prog_fade_dur||self.live.values().any(|l|l.fx>0||l.tilt_saw.is_some()||l.strobe>0.01)
+            ||self.fade_elapsed<fade_end||self.prog_fade_elapsed<self.prog_fade_dur||self.live.values().any(|l|l.has_fx()||l.strobe>0.01)
             ||self.freeze.is_some()||self.show.on_air.iter().filter_map(|id|self.show.scene(*id)).any(|s|s.chase.steps.len()>1)
     }
     pub fn preview_fps(&self)->u32 {[24,30,40,60][self.quality]}
@@ -2681,16 +3068,17 @@ impl Desk{
             ((self.time*fps) as u64).hash(&mut hasher);
         }
         let k=hasher.finish();
-        if self.stage_frame.is_some() && self.stage_key==k && self.drawn_looks==self.live && self.drawn_cells==self.live_cells{return None}
+        let shown=self.tc.preview.as_ref().filter(|_|!self.black).map_or(&self.live,|frame|&frame.looks);
+        if self.stage_frame.is_some() && self.stage_key==k && self.drawn_looks==*shown && self.drawn_cells==self.live_cells{return None}
         let static_changed=geometry_key!=self.last_geometry_key || static_key!=self.last_static_key;
         if self.stage_frame.is_some() && !self.force_redraw && !static_changed && self.time>self.last_stage_time && (self.time-self.last_stage_time)<(0.9/fps) {
             return None;
         }
         let start=std::time::Instant::now();
         let cells_opt=(!self.live_cells.is_empty()).then_some(&self.live_cells);
-        let frame=self.stage_cache.draw_with_cells(geometry_key,&self.show,&self.live,cells_opt,&self.camera,w,h,self.grid,self.beams,self.time,self.cutaway,&self.phases,fast_haze);
+        let frame=self.stage_cache.draw_with_cells(geometry_key,&self.show,shown,cells_opt,&self.camera,w,h,self.grid,self.beams,self.time,self.cutaway,&self.phases,fast_haze);
         let elapsed_ms=start.elapsed().as_secs_f32()*1000.;
-        self.drawn_looks.clone_from(&self.live);
+        self.drawn_looks.clone_from(shown);
         self.drawn_cells.clone_from(&self.live_cells);
         if let Some(t)=&mut self.tex{t.set(frame.pixels.clone(),TextureOptions::LINEAR)}else{self.tex=Some(ctx.load_texture("Stage preview",frame.pixels.clone(),TextureOptions::LINEAR))}
         self.stage_key=k;self.last_geometry_key=geometry_key;self.last_static_key=static_key;self.last_stage_time=self.time;self.force_redraw=false;self.stage_frame=Some(frame);
@@ -2921,6 +3309,7 @@ impl Desk{
         }else{String::new()};
     }
     pub fn save_current(&mut self){
+        self.save_active_media_slot();
         if let Some(p)=self.path.clone().filter(|p|p.extension().and_then(|e|e.to_str()).is_some_and(|e|e.eq_ignore_ascii_case("lumora"))){
             self.show.stage.work_light=self.work_light.clamp(0.,1.);
             self.show.stage.bloom=self.bloom_strength.clamp(0.,1.2);
@@ -2990,9 +3379,9 @@ impl Desk{
                 if obj.kind=="Floor plan" {obj.size.z=obj.size.x*art.height as f32/art.width as f32;}
                 obj.surface.artwork=Some(std::sync::Arc::new(art));obj.surface.content=crate::stage_tools::Content::Image;self.notify("Placed artwork on the stage.",false);
             }
-            FileAction::Music=>{self.player.stop();self.tc_run=false;let (tx,rx)=std::sync::mpsc::channel();std::thread::spawn(move||{let _=tx.send(crate::music::load(&p));});self.track_job=Some(rx);self.notify("Analysing the reference audio…",false);}
-            FileAction::Open=>{let fname=p.file_name().unwrap_or_default().to_string_lossy().into_owned();let mut desk=Self::open_document(&p)?;desk.reset_history=true;desk.gpu=self.gpu.take();desk.use_gpu=self.use_gpu;desk.motor_physics=self.motor_physics;desk.last_screen=self.last_screen;desk.go_to(self.screen);self.output.stop();*self=desk;self.notify(if self.import_report{"Imported legacy show · Save will write a .lumora file.".into()}else if self.source_path.is_some(){"Opened legacy show · Save will write a .lumora file.".into()}else{format!("Opened {fname}.")},false);}
-            FileAction::Save=>{self.show.stage.work_light=self.work_light.clamp(0.,1.);self.show.stage.bloom=self.bloom_strength.clamp(0.,1.2);self.show.stage.floor_gloss=self.floor_gloss.clamp(0.,1.);self.show.stage.lens_flare=self.lens_flare.clamp(0.,1.2);let fname=p.file_name().unwrap_or_default().to_string_lossy().into_owned();files::save(&p,&self.show)?;self.path=Some(p);if self.import_notes.is_empty(){self.source_path=None;}self.dirty=false;self.reset_history=true;self.notify(format!("Saved {fname}."),false);}
+            FileAction::Music=>self.load_media(p),
+            FileAction::Open=>{let fname=p.file_name().unwrap_or_default().to_string_lossy().into_owned();let mut desk=Self::open_document(&p)?;desk.reset_history=true;desk.gpu=self.gpu.take();desk.use_gpu=self.use_gpu;desk.motor_physics=self.motor_physics;desk.lang=self.lang;desk.last_screen=self.last_screen;desk.go_to(self.screen);self.output.stop();*self=desk;self.notify(if self.import_report{"Imported legacy show · Save will write a .lumora file.".into()}else if self.source_path.is_some(){"Opened legacy show · Save will write a .lumora file.".into()}else{format!("Opened {fname}.")},false);}
+            FileAction::Save=>{self.save_active_media_slot();self.show.stage.work_light=self.work_light.clamp(0.,1.);self.show.stage.bloom=self.bloom_strength.clamp(0.,1.2);self.show.stage.floor_gloss=self.floor_gloss.clamp(0.,1.);self.show.stage.lens_flare=self.lens_flare.clamp(0.,1.2);let fname=p.file_name().unwrap_or_default().to_string_lossy().into_owned();files::save(&p,&self.show)?;self.path=Some(p);if self.import_notes.is_empty(){self.source_path=None;}self.dirty=false;self.reset_history=true;self.notify(format!("Saved {fname}."),false);}
             FileAction::Import=>{
                 let report=files::import_patch(&p,&mut self.show)?;
                 self.set_pyro_locked(true);
@@ -3215,6 +3604,18 @@ impl Desk{
         if typing||self.screen!=Screen::Perform{return}
         ctx.memory_mut(|m|if let Some(id)=m.focused(){m.surrender_focus(id)});
     }
+    /// Opens a file handed to Lumora by the OS (Finder double-click, `open -a Lumora`, Dock drop).
+    pub fn open_external_path(&mut self,path:PathBuf){
+        let ext=path.extension().and_then(|e|e.to_str()).map(str::to_ascii_lowercase).unwrap_or_default();
+        match ext.as_str(){
+            "lumora"|"cueframe"=>{if self.dirty{self.notify("Save or discard changes before opening another show.",true);}else if let Err(e)=self.do_file(FileAction::Open,path){self.notify(e,true);}}
+            "obj"=>{if let Err(e)=self.do_file(FileAction::Mesh,path){self.notify(e,true);}}
+            "gdtf"|"qxf"|"mvr"|"xml"|"csv"|"fxt"|"pff"=>{if let Err(e)=self.do_file(FileAction::Import,path){self.notify(e,true);}}
+            "json"=>{if !self.dirty{if self.do_file(FileAction::Open,path.clone()).is_err(){if let Err(e)=self.do_file(FileAction::Import,path){self.notify(e,true);}}}else if let Err(e)=self.do_file(FileAction::Import,path){self.notify(e,true);}}
+            "mp3"|"wav"|"flac"|"m4a"|"aac"|"ogg"|"mp4"|"mov"|"m4v"|"mkv"|"webm"=>{if let Err(e)=self.do_file(FileAction::Music,path){self.notify(e,true);}}
+            _=>{if self.dirty{self.notify("Save or discard changes before opening another show.",true);}else if let Err(e)=self.do_file(FileAction::Open,path){self.notify(e,true);}}
+        }
+    }
     pub fn ui(&mut self,ctx:&Context){
         let changed_input=ctx.input(|i|i.pointer.any_down()||i.events.iter().any(|e|matches!(e,Event::PointerButton{..}|Event::Text(_)|Event::Key{pressed:true,..}|Event::Paste(_)|Event::MouseWheel{..})));
         let before=changed_input.then(||self.show.clone());self.reset_history=false;
@@ -3227,6 +3628,7 @@ impl Desk{
                     "obj"=>{if let Err(e)=self.do_file(FileAction::Mesh,path){self.notify(e,true);}}
                     "gdtf"|"qxf"|"mvr"|"xml"|"csv"|"fxt"|"pff"=>{if let Err(e)=self.do_file(FileAction::Import,path){self.notify(e,true);}}
                     "json"=>{if !self.dirty{if self.do_file(FileAction::Open,path.clone()).is_err(){if let Err(e)=self.do_file(FileAction::Import,path){self.notify(e,true);}}}else if let Err(e)=self.do_file(FileAction::Import,path){self.notify(e,true);}}
+                    "mp3"|"wav"|"flac"|"m4a"|"aac"|"ogg"|"mp4"|"mov"|"m4v"|"mkv"|"webm"=>{if let Err(e)=self.do_file(FileAction::Music,path){self.notify(e,true);}}
                     _=>{}
                 }
             }
@@ -3241,7 +3643,7 @@ impl Desk{
         }
         self.dialogs(ctx);
         if let (Some(view),Some(gpu))=(&mut self.rehearsal,self.gpu.clone()){
-            if !view.window(ctx,gpu,self.black){self.rehearsal=None;}
+            if !view.window(ctx,gpu,self.black,!self.tc_run && !self.external.follow){self.rehearsal=None;}
         }
         if self.stage_popout || self.stage_second_screen {
             let mut builder=ViewportBuilder::default()
@@ -3299,7 +3701,7 @@ impl Desk{
         if let Some(old)=before{self.camera.fit_growth(&old.stage,&self.show.stage);if old.stage!=self.show.stage||old.fixtures!=self.show.fixtures||old.profiles!=self.show.profiles{self.geometry_revision=self.geometry_revision.wrapping_add(1);}if old!=self.show{self.force_redraw=true;if !self.reset_history{self.dirty=true;if !self.grouped{if self.undo.len()==32{self.undo.pop_front();}self.undo.push_back(old);self.redo.clear();}self.grouped=ctx.input(|i|i.pointer.any_down());}}}
         if !ctx.input(|i|i.pointer.any_down()){self.grouped=false;}
         let fade_end=self.fade_delay+self.fade_len.max(self.fade_out_len).max(self.fade_pos_len).max(self.fade_col_len);
-        let moving=self.playing||self.tc_run||self.strobe||!self.fx_triggers.is_empty()||self.fade_elapsed<fade_end||self.prog_fade_elapsed<self.prog_fade_dur||self.live.values().any(|l|l.fx>0||l.tilt_saw.is_some()||l.strobe>0.01)||self.screen==Screen::Pixels||self.freeze.is_some()||self.show.on_air.iter().filter_map(|id|self.show.scene(*id)).any(|s|s.chase.steps.len()>1);
+        let moving=self.playing||self.tc_run||self.strobe||!self.fx_triggers.is_empty()||self.fade_elapsed<fade_end||self.prog_fade_elapsed<self.prog_fade_dur||self.live.values().any(|l|l.has_fx()||l.strobe>0.01)||self.screen==Screen::Pixels||self.freeze.is_some()||self.show.on_air.iter().filter_map(|id|self.show.scene(*id)).any(|s|s.chase.steps.len()>1);
         let preview=self.screen.has_stage() && (self.spinning || self.motor_settling || self.animated_screen() || self.active_effects() || moving || self.cam_goal.is_some());
         let io=self.output.enabled() || self.remote.is_some() || self.midi.connected();
         let interval=if preview {1./f64::from(self.preview_fps())} else if matches!(self.screen.mode(),Mode::Program|Mode::Show) {0.033} else {0.15};

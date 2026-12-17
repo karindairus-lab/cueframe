@@ -1,5 +1,7 @@
 #include <AudioToolbox/AudioToolbox.h>
 #include <CoreAudio/CoreAudio.h>
+#include <CoreAudio/HostTime.h>
+#include <math.h>
 #include <CoreMIDI/CoreMIDI.h>
 #include <IOKit/IOCFPlugIn.h>
 #include <IOKit/IOKitLib.h>
@@ -411,16 +413,8 @@ size_t cf_ipv4_broadcasts(unsigned int *out_ips, size_t max_count) {
     return count;
 }
 
-/* ---- CoreAudio Live Mono Input (11025 Hz Float32, 512-sample buffers) ---- */
-
-extern void lumora_audio_samples(const float *samples, size_t count);
-__attribute__((weak))
-void lumora_audio_samples(const float *samples, size_t count) {
-    (void)samples;
-    (void)count;
-}
-
-static int device_has_input_streams(AudioDeviceID dev) {
+/* CoreAudio capture. A dedicated LTC stream preserves every input channel. */
+unsigned int cf_input_channels(AudioDeviceID dev) {
     AudioObjectPropertyAddress addr = {
         kAudioDevicePropertyStreamConfiguration,
         kAudioDevicePropertyScopeInput,
@@ -438,7 +432,7 @@ static int device_has_input_streams(AudioDeviceID dev) {
         for (UInt32 i = 0; i < list->mNumberBuffers; ++i) {
             channels += list->mBuffers[i].mNumberChannels;
         }
-        if (channels > 0) has_input = 1;
+        if (channels > 0 && channels <= 256) has_input = (int)channels;
     }
     free(list);
     return has_input;
@@ -461,7 +455,7 @@ static size_t collect_audio_input_devices(AudioDeviceID *out_ids, size_t max_ids
     size_t found = 0;
     if (AudioObjectGetPropertyData(kAudioObjectSystemObject, &addr, 0, NULL, &size, all) == noErr) {
         for (size_t i = 0; i < total; ++i) {
-            if (device_has_input_streams(all[i])) {
+            if (cf_input_channels(all[i])) {
                 if (out_ids && found < max_ids) {
                     out_ids[found] = all[i];
                 }
@@ -543,9 +537,16 @@ unsigned int cf_audio_input_info(size_t i, char *name, size_t len, int *is_loopb
     return (unsigned int)dev;
 }
 
+typedef void (*AudioSink)(void *,const float *,size_t,int64_t,uint64_t);
+
 typedef struct {
     AudioQueueRef queue;
     AudioQueueBufferRef buffers[3];
+    void *context;
+    AudioSink sink;
+    uint32_t channels;
+    uint32_t rate;
+    int64_t next;
 } AudioInputHandle;
 
 static void audio_input_callback(
@@ -556,14 +557,26 @@ static void audio_input_callback(
     UInt32 inNumberPacketDescriptions,
     const AudioStreamPacketDescription *inPacketDescs
 ) {
-    (void)inUserData;
-    (void)inStartTime;
     (void)inNumberPacketDescriptions;
     (void)inPacketDescs;
     if (!inBuffer) return;
+    AudioInputHandle *h = (AudioInputHandle *)inUserData;
     size_t count = (size_t)(inBuffer->mAudioDataByteSize / sizeof(float));
-    if (count > 0 && inBuffer->mAudioData) {
-        lumora_audio_samples((const float *)inBuffer->mAudioData, count);
+    if (count > 0 && inBuffer->mAudioData && count % h->channels == 0) {
+        int64_t first = h->next;
+        if (inStartTime && (inStartTime->mFlags & kAudioTimeStampSampleTimeValid)
+                && isfinite(inStartTime->mSampleTime)) {
+            first = (int64_t)llround(inStartTime->mSampleTime);
+        }
+        h->next = first + (int64_t)(count / h->channels);
+        uint64_t age = (uint64_t)(count / h->channels) * 1000000000ULL / h->rate;
+        if (inStartTime && (inStartTime->mFlags & kAudioTimeStampHostTimeValid)) {
+            const uint64_t now = AudioGetCurrentHostTime();
+            if (now >= inStartTime->mHostTime) {
+                age = AudioConvertHostTimeToNanos(now - inStartTime->mHostTime);
+            }
+        }
+        h->sink(h->context, (const float *)inBuffer->mAudioData, count, first, age);
     }
     AudioQueueEnqueueBuffer(inAQ, inBuffer, 0, NULL);
 }
@@ -579,20 +592,34 @@ void cf_close_audio_input(void *handle) {
     free(h);
 }
 
-void *cf_open_audio_input(unsigned int device_id) {
+unsigned int cf_input_rate(AudioDeviceID device_id) {
+    AudioObjectPropertyAddress address = {kAudioDevicePropertyNominalSampleRate,kAudioObjectPropertyScopeGlobal,0};
+    Float64 rate = 0;
+    UInt32 size = sizeof(rate);
+    if (AudioObjectGetPropertyData(device_id,&address,0,NULL,&size,&rate) != noErr ||
+            !isfinite(rate) || rate < 32000 || rate > 192000) return 0;
+    return (unsigned int)llround(rate);
+}
+
+void *cf_open_audio_input(unsigned int device_id, unsigned int channels, unsigned int rate, void *context, AudioSink sink) {
+    if (!context || !sink || channels == 0 || channels > 256 || !rate) return NULL;
     AudioInputHandle *h = (AudioInputHandle *)calloc(1, sizeof(*h));
     if (!h) return NULL;
 
     AudioStreamBasicDescription fmt;
     memset(&fmt, 0, sizeof(fmt));
-    fmt.mSampleRate = 11025.0;
+    h->context = context;
+    h->sink = sink;
+    h->channels = channels;
+    h->rate = rate;
+    fmt.mSampleRate = (Float64)rate;
     fmt.mFormatID = kAudioFormatLinearPCM;
     fmt.mFormatFlags = kAudioFormatFlagIsFloat | kAudioFormatFlagIsPacked;
     fmt.mFramesPerPacket = 1;
-    fmt.mChannelsPerFrame = 1;
+    fmt.mChannelsPerFrame = channels;
     fmt.mBitsPerChannel = 32;
-    fmt.mBytesPerFrame = (UInt32)sizeof(float);
-    fmt.mBytesPerPacket = (UInt32)sizeof(float);
+    fmt.mBytesPerFrame = channels * (UInt32)sizeof(float);
+    fmt.mBytesPerPacket = fmt.mBytesPerFrame;
 
     if (AudioQueueNewInput(&fmt, audio_input_callback, h, NULL, NULL, 0, &h->queue) != noErr || !h->queue) {
         free(h);
@@ -614,10 +641,14 @@ void *cf_open_audio_input(unsigned int device_id) {
                 cf_close_audio_input(h);
                 return NULL;
             }
+        } else {
+            // The selected device disappeared. Do not open the system microphone instead.
+            cf_close_audio_input(h);
+            return NULL;
         }
     }
 
-    const UInt32 buf_bytes = 512U * (UInt32)sizeof(float);
+    const UInt32 buf_bytes = 512U * fmt.mBytesPerFrame;
     for (int i = 0; i < 3; ++i) {
         if (AudioQueueAllocateBuffer(h->queue, buf_bytes, &h->buffers[i]) != noErr ||
             AudioQueueEnqueueBuffer(h->queue, h->buffers[i], 0, NULL) != noErr) {

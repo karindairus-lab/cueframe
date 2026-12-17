@@ -71,15 +71,7 @@ impl Timeline {
         (locked_indices, profile_luts, fixture_ids, ids_sorted)
     }
     pub fn new(d: &Desk, timed: bool) -> Self {
-        let mut cues: Vec<_> = d
-            .show
-            .cues
-            .iter()
-            .enumerate()
-            .filter(|(_, c)| timed && c.timed)
-            .map(|(i, c)| (i, c.at))
-            .collect();
-        cues.sort_by(|a, b| a.1.total_cmp(&b.1));
+        let cues = if timed { d.timed_order(None, f32::MAX) } else { vec![] };
         // The offline rig is immutable. Resolve safety masks and profile LUTs once, outside the 240 Hz loop.
         let (locked_indices, profile_luts, fixture_ids, ids_sorted) = Self::build_rig_tables(d);
         let static_source_flat = if cues.is_empty() && d.show.on_air.is_empty() {
@@ -107,18 +99,26 @@ impl Timeline {
     fn clock(&mut self, d: &mut Desk, tick: u64) {
         let h = if tick == 0 { 0. } else { (1. / HZ) as f32 };
         d.time = (tick as f64 / HZ) as f32;
-        d.playhead = d.time;
         if tick == 0 { self.beat = 0.; }
         else { self.beat += f64::from(d.show.bpm * d.speed()) / (60. * HZ); }
         d.beat = self.beat as f32;
-        d.scene_time += h;
-        d.fade_elapsed += h;
-        while let Some(&(i, at)) = self.cues.get(self.next) {
-            if at > d.time {
-                break;
+        if self.cues.is_empty() {
+            d.playhead = d.time;
+            d.advance_fades(h);
+        } else if tick == 0 {
+            d.tc_run = true;
+            d.restore_timecode(0.);
+            self.next = self.cues.partition_point(|&(_, at)| at <= 0.);
+        } else {
+            while let Some(&(i, at)) = self.cues.get(self.next) {
+                if at > d.time {break;}
+                d.advance_fades(at - d.playhead);
+                d.playhead = at;
+                d.timed_cue(i, d.time, false);
+                self.next += 1;
             }
-            d.fire_cue(i);
-            self.next += 1;
+            d.advance_fades(d.time - d.playhead);
+            d.playhead = d.time;
         }
         d.strobe = d.burst.is_some_and(|x| x.0 > d.time);
     }
@@ -286,16 +286,18 @@ pub struct Preview {
     playing: bool,
     position: f64,
     frame: Option<Arc<GpuFrameInput>>,
+    song: Option<String>,
+    silent: bool,
+    audio: crate::music::Player,
+    error: Option<String>,
 }
 impl Preview {
-    pub fn start(show: Show, camera: Camera, ctx: Context) -> std::io::Result<Self> {
-        let end = show
-            .cues
-            .iter()
+    pub fn start_at(show: Show, camera: Camera, ctx: Context, at:f64) -> std::io::Result<Self> {
+        let song = show.music.as_ref().map(|m| m.path.clone());
+        let end = show.music.as_ref().map_or_else(||show.cues.iter()
             .filter(|c| c.timed)
-            .map(|c| f64::from(c.at + c.fade + c.hold) + 2.)
-            .fold(30., f64::max)
-            .min(86400.);
+            .map(|c| f64::from(c.end_time()) + 2.)
+            .fold(30., f64::max),|m|f64::from(m.duration)).clamp(0.,86400.);
         let (tx, rx) = mpsc::channel::<(f64, bool)>();
         let picture = Picture::default();
         let dest = picture.clone();
@@ -303,7 +305,7 @@ impl Preview {
             .name("Timeline simulation".into())
             .spawn(move || {
                 let mut player = Player::new(show, camera);
-                let mut request = Some((0., false));
+                let mut request = Some((at.clamp(0.,end), false));
                 let mut start = Instant::now();
                 let (mut base, mut play) = (0., false);
                 loop {
@@ -350,24 +352,79 @@ impl Preview {
             picture,
             end,
             playing: false,
-            position: 0.,
+            position: at.clamp(0.,end),
             frame: None,
+            silent: song.is_none(),
+            song,
+            audio: Default::default(),
+            error: None,
         })
     }
-    pub fn window(&mut self, ctx: &Context, gpu: Gpu, blackout: bool) -> bool {
-        let mut open = true;
+
+    fn request(&mut self) {
+        // A snapshot with music advances only to timestamps reported by its audio player.
+        let run_silent = self.playing && self.silent;
+        if self.commands.send((self.position,run_silent)).is_err() {
+            self.audio.stop();
+            self.playing=false;
+            self.error=Some("Preview stopped".into());
+        }
+    }
+
+    fn advance(&mut self, allow_sound:bool) -> Result<(),String> {
+        let silent = !allow_sound || self.song.is_none();
+        if self.silent != silent {
+            self.silent = silent;
+            self.playing = false;
+            self.audio.stop();
+            self.request();
+        }
         if let Some(frame) = self.picture.lock().ok().and_then(|mut slot| slot.take()) {
-            self.position = f64::from(frame.time);
-            if self.position + 1. / HZ >= self.end {
-                self.playing = false;
+            if self.silent {
+                self.position = f64::from(frame.time);
+                if self.position + 1. / HZ >= self.end { self.playing=false; }
             }
             self.frame = Some(frame);
         }
+        if self.silent || !self.playing {return Ok(());}
+        let Some(path)=&self.song else{return Ok(());};
+        if !self.audio.opened() {
+            // A long seek may still be rebuilding motor history. Wait for the matching picture.
+            if self.frame.as_ref().is_none_or(|f|(f.time as f64-self.position).abs()>1./HZ+0.003) {
+                return Ok(());
+            }
+            self.audio.start(path,self.position as f32)?;
+        }
+        if let Some(time)=self.audio.read_position(self.end as f32)? {
+            let next=(time as f64).clamp(self.position,self.end);
+            if next>self.position {
+                self.position=next;
+                self.request();
+            }
+            if self.position>=self.end {
+                self.audio.stop();
+                self.playing=false;
+            }
+        }
+        Ok(())
+    }
+
+    pub fn window(&mut self, ctx: &Context, gpu: Gpu, blackout: bool, allow_sound:bool) -> bool {
+        let mut open = true;
+        if let Err(error)=self.advance(allow_sound) {
+            self.playing=false;
+            self.audio.stop();
+            self.error=Some(error);
+        }
+        if self.playing && !self.silent {ctx.request_repaint_after(Duration::from_millis(12));}
         Window::new("Timeline preview")
             .open(&mut open)
             .default_width(640.)
             .show(ctx, |ui| {
-                ui.label("Offline snapshot · timed cues · no DMX from this window");
+                ui.label(if self.song.is_some() {
+                    if allow_sound {"♫ Music + timed cues · no DMX from this window"}else{"Silent preview while timecode or Follow is active."}
+                }else{"Offline snapshot · timed cues · no DMX from this window"});
+                if let Some(msg)=&self.error {ui.label(msg);}
                 let width = ui.available_width().clamp(240., 1280.);
                 let (r, _) = ui.allocate_exact_size(vec2(width, width * 9. / 16.), Sense::hover());
                 ui.painter().rect_filled(r, 0., Color32::BLACK);
@@ -393,15 +450,13 @@ impl Preview {
                         change = true;
                     }
                     ui.spacing_mut().slider_width = (width - 245.).max(90.);
-                    change |= ui
-                        .add(
-                            Slider::new(&mut self.position, 0.0..=self.end)
-                                .fixed_decimals(3)
-                                .suffix(" s"),
-                        )
-                        .changed();
-                    if change && self.commands.send((self.position, self.playing)).is_err() {
-                        ui.label("Preview stopped");
+                    let seek=ui.add(Slider::new(&mut self.position, 0.0..=self.end)
+                        .fixed_decimals(3).suffix(" s"));
+                    if seek.changed(){self.playing=false;change=true;}
+                    if change {
+                        self.error=None;
+                        self.audio.stop();
+                        self.request();
                     }
                 });
             });
